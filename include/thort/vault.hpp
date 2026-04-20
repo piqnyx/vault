@@ -491,12 +491,12 @@ namespace thort {
                     slots_map_t state = cur & state_mask_;
 
                     // EMPTY — means no value currently in this slot. Slot may be reused later
-                    if (state == state_empty_) [[unlikely]] {
+                    if (state == state_empty_) {
                         return;  // invalid guard
                     }
 
                     // WRITE — someone writing. Spin, wait for READY or EMPTY.
-                    if (state == state_write_) [[unlikely]] {
+                    if (state == state_write_) {
                         backoff_(delay);
                         cur = cr->slot(slot).load(std::memory_order_acquire);
                         continue;
@@ -713,8 +713,7 @@ namespace thort {
 
         vault()
             : root_{new branch(1, nullptr, 0)},
-              push_auto_index_{0},
-              emplace_seed_{1} {
+              push_auto_index_{0} {
         }
 
         ~vault() noexcept {
@@ -752,7 +751,7 @@ namespace thort {
                     return push_back(std::forward<Args>(args)...);
                 }
 
-                const seed_t seed = emplace_seed_.fetch_add(1, std::memory_order_relaxed);
+                const seed_t tl_seed = next_seed_();  // change seed to reduce contention on same bits
                 const depth_t depth = root->depth();
                 branch* br = root;
                 path_t path = 0;
@@ -765,7 +764,7 @@ namespace thort {
                         br = nullptr;
                         break;
                     }
-                    const slot_t si = pick_set_bit_(map, seed);
+                    const slot_t si = pick_set_bit_(map, tl_seed);
                     branch* child = static_cast<branch*>(br->link(si).load(std::memory_order_acquire));
                     if (!child) {
                         br = nullptr;
@@ -785,7 +784,7 @@ namespace thort {
                     continue;
                 }
 
-                const slot_t crate_slot = pick_set_bit_(branch_map, seed);
+                const slot_t crate_slot = pick_set_bit_(branch_map, tl_seed);
                 spot* leaf = br->link(crate_slot).load(std::memory_order_acquire);
                 if (!leaf) {
                     continue;
@@ -801,7 +800,7 @@ namespace thort {
                     continue;
                 }
 
-                const slot_t slot = pick_set_bit_(crate_map, seed);
+                const slot_t slot = pick_set_bit_(crate_map, tl_seed);
                 const index_t idx =
                     (static_cast<index_t>(path) << bits_per_level_) |
                     static_cast<index_t>(slot);
@@ -1229,6 +1228,13 @@ namespace thort {
             }
         }
 
+        [[nodiscard]] static inline seed_t next_seed_() noexcept {
+            static thread_local seed_t s = static_cast<seed_t>(
+                reinterpret_cast<std::uintptr_t>(&s));  // address-based seed to reduce inter-thread collisions on low bits
+            s = s * 2654435761u + 1;
+            return s;
+        }
+
         [[nodiscard]] static inline depth_t required_depth_for_(index_t index) noexcept {
             const path_t path = index >> bits_per_level_;
             if (path == 0) {
@@ -1319,7 +1325,6 @@ namespace thort {
 
         alignas(cache_line_size_) std::atomic<branch*> root_;
         alignas(cache_line_size_) std::atomic<index_t> push_auto_index_;
-        alignas(cache_line_size_) std::atomic<seed_t> emplace_seed_;
 
     };  // class vault
 
