@@ -79,8 +79,6 @@ Prerequisites:
 - CMake `>= 3.22`
 - C++20 compiler
 
-No OpenSSL dependency is required by the current `CMakeLists.txt`.
-
 ### Release
 
 ```bash
