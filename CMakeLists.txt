@@ -223,16 +223,6 @@ message(STATUS "")
 
 add_executable(${PROJECT_NAME} ${PROJECT_SOURCES} ${PROJECT_HEADERS})
 
-# Find OpenSSL (needed for <openssl/evp.h> usage)
-find_package(OpenSSL REQUIRED)
-if(OpenSSL_FOUND)
-    message(STATUS "Found OpenSSL: ${OpenSSL_VERSION}")
-    target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
-    # OpenSSL::Crypto provides include directories and linking for modern CMake
-else()
-    message(WARNING "OpenSSL not found - crypto features may fail to build")
-endif()
-
 # Configure include directories for modern #include <path/file.hpp> style
 # Adding root directory allows includes like: <include/crypto/hasher.hpp>, <tests/tests.hpp>
 target_include_directories(${PROJECT_NAME} PRIVATE

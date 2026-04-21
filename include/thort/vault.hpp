@@ -36,7 +36,7 @@ namespace thort {
         using slot_t = std::uint8_t;
         using depth_t = std::uint8_t;
         using delay_t = std::size_t;
-        using shoulder_result_t = std::uint8_t;
+        using state_machine_result_t = std::uint8_t;
 
     public:
         // =========================================================================
@@ -56,6 +56,9 @@ namespace thort {
         // =========================================================================
         // VAULT: PRIVATE CONSTANTS AND STRUCTURES
         // =========================================================================
+
+        static constexpr block_map_t all_zeros_ = block_map_t(0);
+        static constexpr block_map_t all_ones_ = block_map_t(~all_zeros_);
 
         // 64 slots or links per block
         static constexpr slot_t slots_in_block_ = sizeof(block_map_t) * 8;
@@ -77,14 +80,22 @@ namespace thort {
         static constexpr std::uint8_t backoff_growth_ = 2;
 
         // EMPTY = 0x00, READY = 0x01, READ = 0x02, WRITE = 0x03 (lower 2 bits)
-        static constexpr slots_map_t state_empty_ = 0x00;
-        static constexpr slots_map_t state_ready_ = 0x01;
-        static constexpr slots_map_t state_read_ = 0x02;
-        static constexpr slots_map_t state_write_ = 0x03;
+        static constexpr slots_map_t slot_empty_ = 0x00;
+        static constexpr slots_map_t slot_ready_ = 0x01;
+        static constexpr slots_map_t slot_read_ = 0x02;
+        static constexpr slots_map_t slot_write_ = 0x03;
         // 0xFC mask for counter bits in slots_map_t (upper 6 bits)
         static constexpr slots_map_t counter_mask_ = 0xFC;
         // 0x03 mask for state bits in slots_map_t (lower 2 bits)
         static constexpr slots_map_t state_mask_ = 0x03;
+
+        // State machine Result encoding: 2 bits per slot
+        // in rshoulder_results_[] array, lshoulder_result_ byte or crate data_ reallocation result.
+        // 00 = pending (winner is working), 01 = success, 10 = OOM.
+        static constexpr std::uint8_t result_pending_ = 0x00;
+        static constexpr std::uint8_t result_ok_ = 0x01;
+        static constexpr std::uint8_t result_fail_ = 0x02;
+        static constexpr std::uint8_t result_mask_ = 0x03;
 
         // SWAR per-byte popcount masks: alternating, paired, nibble boundaries.
         // Step 1: isolate odd/even bit pairs for half-add.
@@ -232,12 +243,6 @@ namespace thort {
             // VAULT::BRANCH: PUBLIC CONSTANTS
             // =====================================================================
 
-            // Result encoding: 2 bits per slot in rshoulder_results_[] array.
-            // 00 = pending (winner is working), 01 = success, 10 = OOM.
-            static constexpr std::uint8_t result_pending_ = 0x00;
-            static constexpr std::uint8_t result_ok_ = 0x01;
-            static constexpr std::uint8_t result_fail_ = 0x02;
-            static constexpr std::uint8_t result_mask_ = 0x03;
             static constexpr std::uint8_t slots_per_byte_ = 4;
 
         public:
@@ -287,13 +292,13 @@ namespace thort {
                 return !rshoulder_flags_[i].test_and_set(std::memory_order_acq_rel);
             }
 
-            inline void set_rshoulder_result(slot_t i, shoulder_result_t value) noexcept {
+            inline void set_rshoulder_result(slot_t i, state_machine_result_t value) noexcept {
                 rshoulder_results_[i / slots_per_byte_].fetch_or(
-                    static_cast<shoulder_result_t>(value << ((i % slots_per_byte_) * 2)),
+                    static_cast<state_machine_result_t>(value << ((i % slots_per_byte_) * 2)),
                     std::memory_order_release);
             }
 
-            [[nodiscard]] inline shoulder_result_t get_rshoulder_result(slot_t i) const noexcept {
+            [[nodiscard]] inline state_machine_result_t get_rshoulder_result(slot_t i) const noexcept {
                 return (rshoulder_results_[i / slots_per_byte_].load(
                             std::memory_order_acquire) >>
                         ((i % slots_per_byte_) * 2)) &
@@ -304,11 +309,11 @@ namespace thort {
                 return !lshoulder_flag_.test_and_set(std::memory_order_acq_rel);
             }
 
-            inline void set_lshoulder_result(shoulder_result_t value) noexcept {
+            inline void set_lshoulder_result(state_machine_result_t value) noexcept {
                 lshoulder_result_.store(value, std::memory_order_release);
             }
 
-            [[nodiscard]] inline shoulder_result_t get_lshoulder_result() const noexcept {
+            [[nodiscard]] inline state_machine_result_t get_lshoulder_result() const noexcept {
                 return lshoulder_result_.load(std::memory_order_acquire);
             }
 
@@ -335,9 +340,9 @@ namespace thort {
 
             // COLD — rshoulder metadata
             std::atomic_flag rshoulder_flags_[slots_in_block_];
-            std::atomic<std::uint8_t> rshoulder_results_[slots_in_block_ / slots_per_byte_];
+            std::atomic<state_machine_result_t> rshoulder_results_[slots_in_block_ / slots_per_byte_];
             std::atomic_flag lshoulder_flag_;
-            std::atomic<std::uint8_t> lshoulder_result_;
+            std::atomic<state_machine_result_t> lshoulder_result_;
 
         };  // class vault::branch
 
@@ -360,22 +365,27 @@ namespace thort {
             explicit crate(spot* parent = nullptr, slot_t idx = 0) noexcept
                 : spot(spot::type_t::crate, parent, idx),
                   data_(static_cast<T*>(std::malloc(block_size_bytes_))),
-                  alloc_map_(0) {
+                  alloc_map_(0),
+                  realloc_result_(0) {
+                realloc_flag_.clear(std::memory_order_relaxed);
                 for (slot_t i = 0; i < slots_in_block_; ++i) {
                     slots_map_[i].store(0, std::memory_order_relaxed);
                 }
             }
 
             ~crate() noexcept {
+                T* ptr = data_.load(std::memory_order_acquire);
+                if (!ptr) return;
+
                 if constexpr (!std::is_trivially_destructible_v<T>) {
                     block_map_t m = alloc_map_.load(std::memory_order_acquire);
                     for (slot_t bit = 0; bit < slots_in_block_; ++bit) {
                         if (m & (block_map_t(1) << bit)) {
-                            (data_ + bit)->~T();
+                            (ptr + bit)->~T();
                         }
                     }
                 }
-                std::free(data_);
+                std::free(ptr);
             }
 
         public:
@@ -383,8 +393,74 @@ namespace thort {
             // VAULT::CRATE: PUBLIC METHODS
             // =====================================================================
 
-            [[nodiscard]] T* data() noexcept { return data_; }
-            [[nodiscard]] const T* data() const noexcept { return data_; }
+            [[nodiscard]] inline T* data() noexcept {
+                return data_.load(std::memory_order_acquire);
+            }
+
+            [[nodiscard]] inline const T* data() const noexcept {
+                return data_.load(std::memory_order_acquire);
+            }
+
+            [[nodiscard]] T* access() noexcept {
+                T* ptr = data_.load(std::memory_order_acquire);
+                if (ptr) {
+                    return ptr;
+                }
+
+                // Data is null — race to recreate.
+                if (try_claim_realloc()) {
+                    ptr = static_cast<T*>(std::malloc(block_size_bytes_));
+                    if (ptr) {
+                        publish_data(ptr);
+                        set_realloc_result(result_ok_);
+                        return ptr;
+                    }
+                    set_realloc_result(result_fail_);
+                    return nullptr;
+                }
+
+                // Loser — spin on result.
+                delay_t delay = backoff_init_;
+                while (true) {
+                    state_machine_result_t r = get_realloc_result();
+                    if (r == result_ok_) {
+                        return data_.load(std::memory_order_acquire);
+                    }
+                    if (r == result_fail_) {
+                        return nullptr;
+                    }
+                    backoff_(delay);
+                }
+            }
+
+            [[nodiscard]] inline bool is_valid() const noexcept {
+                return data_.load(std::memory_order_acquire) != nullptr;
+            }
+
+            [[nodiscard]] inline T* steal_data() noexcept {
+                return data_.exchange(nullptr, std::memory_order_acq_rel);
+            }
+
+            inline void publish_data(T* ptr) noexcept {
+                data_.store(ptr, std::memory_order_release);
+            }
+
+            inline void reset_realloc() noexcept {
+                realloc_result_.store(result_pending_, std::memory_order_release);
+                realloc_flag_.clear(std::memory_order_release);
+            }
+
+            [[nodiscard]] inline bool try_claim_realloc() noexcept {
+                return !realloc_flag_.test_and_set(std::memory_order_acq_rel);
+            }
+
+            inline void set_realloc_result(state_machine_result_t value) noexcept {
+                realloc_result_.store(value, std::memory_order_release);
+            }
+
+            [[nodiscard]] inline state_machine_result_t get_realloc_result() const noexcept {
+                return realloc_result_.load(std::memory_order_acquire);
+            }
 
             [[nodiscard]] inline std::atomic<block_map_t>& alloc_map() noexcept {
                 return alloc_map_;
@@ -397,18 +473,16 @@ namespace thort {
             std::atomic<slots_map_t>& slot(slot_t i) noexcept { return slots_map_[i]; }
             std::atomic<slots_map_t>& slot(slot_t i) const noexcept { return slots_map_[i]; }
 
-            [[nodiscard]] inline bool is_valid() const noexcept {
-                return data_ != nullptr;
-            }
-
         private:
             // =====================================================================
             // VAULT::CRATE: PRIVATE FIELDS
             // =====================================================================
 
-            T* data_;
-            std::atomic<block_map_t> alloc_map_;
             mutable std::atomic<slots_map_t> slots_map_[slots_in_block_];
+            std::atomic<T*> data_;
+            std::atomic<block_map_t> alloc_map_;
+            std::atomic_flag realloc_flag_;
+            std::atomic<state_machine_result_t> realloc_result_;
 
         };  // class vault::crate
 
@@ -491,12 +565,12 @@ namespace thort {
                     slots_map_t state = cur & state_mask_;
 
                     // EMPTY — means no value currently in this slot. Slot may be reused later
-                    if (state == state_empty_) {
+                    if (state == slot_empty_) {
                         return;  // invalid guard
                     }
 
                     // WRITE — someone writing. Spin, wait for READY or EMPTY.
-                    if (state == state_write_) {
+                    if (state == slot_write_) {
                         backoff_(delay);
                         cur = cr->slot(slot).load(std::memory_order_acquire);
                         continue;
@@ -510,7 +584,7 @@ namespace thort {
                         continue;
                     }
 
-                    slots_map_t desired = static_cast<slots_map_t>(((counter + 1) << 2) | state_read_);
+                    slots_map_t desired = static_cast<slots_map_t>(((counter + 1) << 2) | slot_read_);
                     if (cr->slot(slot).compare_exchange_weak(
                             cur, desired,
                             std::memory_order_acq_rel,
@@ -539,14 +613,14 @@ namespace thort {
                     if (counter <= 1) {
                         // Last reader → READ → READY.
                         if (cr_->slot(slot_).compare_exchange_weak(
-                                cur, state_ready_,
+                                cur, slot_ready_,
                                 std::memory_order_acq_rel,
                                 std::memory_order_relaxed)) {
                             break;
                         }
                     } else {
                         // Not last → decrement, keep READ.
-                        slots_map_t desired = static_cast<slots_map_t>(((counter - 1) << 2) | state_read_);
+                        slots_map_t desired = static_cast<slots_map_t>(((counter - 1) << 2) | slot_read_);
                         if (cr_->slot(slot_).compare_exchange_weak(
                                 cur, desired,
                                 std::memory_order_acq_rel,
@@ -648,19 +722,19 @@ namespace thort {
                     slots_map_t state = cur & state_mask_;
 
                     // EMPTY — no data to modify.
-                    if (state == state_empty_) {
+                    if (state == slot_empty_) {
                         return;
                     }
 
                     // READ or WRITE — backoff, wait for READY or EMPTY.
-                    if (state != state_ready_) {
+                    if (state != slot_ready_) {
                         backoff_(delay);
                         cur = cr->slot(slot).load(std::memory_order_acquire);
                         continue;
                     }
 
                     // READY → CAS to WRITE.
-                    slots_map_t desired = (cur & counter_mask_) | state_write_;
+                    slots_map_t desired = (cur & counter_mask_) | slot_write_;
                     if (cr->slot(slot).compare_exchange_weak(
                             cur, desired,
                             std::memory_order_acq_rel,
@@ -682,7 +756,7 @@ namespace thort {
                 if (!cr_) {
                     return;
                 }
-                cr_->slot(slot_).store(state_ready_, std::memory_order_release);
+                cr_->slot(slot_).store(slot_ready_, std::memory_order_release);
                 cr_ = nullptr;
             }
 
@@ -747,20 +821,20 @@ namespace thort {
         index_t emplace(Args&&... args) noexcept(noexcept(T(std::forward<Args>(args)...))) {
             while (true) {
                 branch* root = root_.load(std::memory_order_acquire);
-                if (root->reuse_map().load(std::memory_order_acquire) == 0) {
+                if (root->reuse_map().load(std::memory_order_acquire) == all_zeros_) {
                     return push_back(std::forward<Args>(args)...);
                 }
 
                 const seed_t tl_seed = next_seed_();  // change seed to reduce contention on same bits
                 const depth_t depth = root->depth();
                 branch* br = root;
-                path_t path = 0;
+                path_t path = all_zeros_;
 
                 // Descend through branch levels to the parent branch of target crate.
                 for (depth_t lv = depth - 1; lv > 0; --lv) {
                     const block_map_t map =
                         br->reuse_map().load(std::memory_order_acquire);
-                    if (map == 0) {
+                    if (map == all_zeros_) {
                         br = nullptr;
                         break;
                     }
@@ -780,7 +854,7 @@ namespace thort {
 
                 const block_map_t branch_map =
                     br->reuse_map().load(std::memory_order_acquire);
-                if (branch_map == 0) {
+                if (branch_map == all_zeros_) {
                     continue;
                 }
 
@@ -796,7 +870,7 @@ namespace thort {
                 // Pick slot within crate.
                 const block_map_t crate_map =
                     cr->reuse_map().load(std::memory_order_acquire);
-                if (crate_map == 0) {
+                if (crate_map == all_zeros_) {
                     continue;
                 }
 
@@ -868,19 +942,19 @@ namespace thort {
                 slots_map_t state = cur & state_mask_;
 
                 // EMPTY — already erased.
-                if (state == state_empty_) {
+                if (state == slot_empty_) {
                     return true;
                 }
 
                 // READ or WRITE — backoff, wait for READY or EMPTY.
-                if (state != state_ready_) {
+                if (state != slot_ready_) {
                     backoff_(delay);
                     cur = cr->slot(slot).load(std::memory_order_acquire);
                     continue;
                 }
 
                 // READY — CAS to WRITE (exclusive).
-                slots_map_t desired = (cur & counter_mask_) | state_write_;
+                slots_map_t desired = (cur & counter_mask_) | slot_write_;
                 if (cr->slot(slot).compare_exchange_weak(
                         cur, desired,
                         std::memory_order_acq_rel,
@@ -905,16 +979,40 @@ namespace thort {
                 cr->alloc_map().fetch_and(~(block_map_t(1) << slot), std::memory_order_release);
             }
 
-            // Set bit in reuse_map — slot is reusable. to be found by emplace.
-            block_map_t old_reuse = cr->reuse_map().fetch_or(block_map_t(1) << slot, std::memory_order_release);
-
-            // Propagate set reuse bit
-            if (old_reuse == 0) {
-                propagate_reuse_set_(static_cast<branch*>(cr->get_parent()), cr->index_in_parent());
-            }
-
             // Publish: WRITE → EMPTY (state=00, counter=0).
-            cr->slot(slot).store(0x00, std::memory_order_release);
+            cr->slot(slot).store(slot_empty_, std::memory_order_release);
+
+            // Propagate from parent to root
+            propagate_reuse_set_(
+                static_cast<branch*>(cr->get_parent()),
+                cr->index_in_parent());
+
+            // Publish reuse bit
+            block_map_t old_reuse = cr->reuse_map().fetch_or(
+                block_map_t(1) << slot, std::memory_order_release);
+
+            // === DEALLOCATION CHECK ===
+            // If before our fetch_or, all bits EXCEPT ours were set — that
+            // means we made reuse_map = all_ones. All 64 slots are empty.
+            if (old_reuse == (all_ones_ ^ (block_map_t(1) << slot))) {
+                // Sealing crate: CAS all_ones → 0.
+                // If CAS failed — another thread cleared a bit, abort.
+
+                block_map_t expected = all_ones_;
+                if (cr->reuse_map().compare_exchange_weak(
+                        expected, all_zeros_,
+                        std::memory_order_acq_rel,
+                        std::memory_order_relaxed)) {
+                    // Sealed — take data_, free memory.
+                    T* old_ptr = cr->steal_data();
+                    std::free(old_ptr);
+                    // Reset realloc state machine (result ← pending, flag ← clear).
+                    cr->reset_realloc();
+                    // Opening crate: all slots are available for emplacers again.
+                    // access() will recreate data_ if necessary.
+                    cr->reuse_map().store(all_ones_, std::memory_order_release);
+                }
+            }
 
             return true;
         }
@@ -990,36 +1088,44 @@ namespace thort {
                             Args&&... args) noexcept(noexcept(T(std::forward<Args>(args)...))) {
             block_map_t old_reuse = 0;
             if constexpr (Reuse) {
-                slots_map_t expected = state_empty_;
-                if (!cr->slot(slot).compare_exchange_strong(
-                        expected, state_write_,
-                        std::memory_order_acq_rel,
-                        std::memory_order_relaxed)) {
+                block_map_t bit = block_map_t(1) << slot;
+                old_reuse = cr->reuse_map().fetch_and(~bit, std::memory_order_acq_rel);
+                if (!(old_reuse & bit) || old_reuse == all_zeros_) {
                     return invalid_index;
                 }
-                old_reuse = cr->reuse_map().fetch_and(
-                    ~(block_map_t(1) << slot), std::memory_order_acq_rel);
+            }
+
+            auto restore = [&]() {
+                const block_map_t restore_old =
+                    cr->reuse_map().fetch_or(block_map_t(1) << slot,
+                                             std::memory_order_release);
+                if (restore_old == all_zeros_) {
+                    propagate_reuse_set_(
+                        static_cast<branch*>(cr->get_parent()),
+                        cr->index_in_parent());
+                }
+                cr->slot(slot).store(slot_empty_, std::memory_order_release);
+            };
+
+            T* data_ptr = cr->access();
+            if (!data_ptr) {
+                if constexpr (Reuse) {
+                    restore();
+                }
+                return invalid_index;
             }
 
             if constexpr (!noexcept(T(std::forward<Args>(args)...))) {
                 try {
-                    new (cr->data() + slot) T(std::forward<Args>(args)...);
+                    new (data_ptr + slot) T(std::forward<Args>(args)...);
                 } catch (...) {
                     if constexpr (Reuse) {
-                        const block_map_t restore_old =
-                            cr->reuse_map().fetch_or(block_map_t(1) << slot,
-                                                     std::memory_order_release);
-                        if (restore_old == 0) {
-                            propagate_reuse_set_(
-                                static_cast<branch*>(cr->get_parent()),
-                                cr->index_in_parent());
-                        }
-                        cr->slot(slot).store(state_empty_, std::memory_order_release);
+                        restore();
                     }
                     throw;
                 }
             } else {
-                new (cr->data() + slot) T(std::forward<Args>(args)...);
+                new (data_ptr + slot) T(std::forward<Args>(args)...);
             }
 
             if constexpr (!std::is_trivially_destructible_v<T>) {
@@ -1034,7 +1140,7 @@ namespace thort {
                 }
             }
 
-            cr->slot(slot).store(state_ready_, std::memory_order_release);
+            cr->slot(slot).store(slot_ready_, std::memory_order_release);
             return global_index;
         }
 
@@ -1057,25 +1163,25 @@ namespace thort {
                 if (node && node->is_valid()) {
                     parent->link(idx).store(
                         static_cast<spot*>(node), std::memory_order_release);
-                    parent->set_rshoulder_result(idx, branch::result_ok_);
+                    parent->set_rshoulder_result(idx, result_ok_);
                     return node;
                 }
                 // trade-off: permanent fail after first OOM for this child slot, no retry by design.
                 if (node) {
                     delete node;  // crate allocated but malloc inside failed
                 }
-                parent->set_rshoulder_result(idx, branch::result_fail_);
+                parent->set_rshoulder_result(idx, result_fail_);
                 return nullptr;
             }
 
             delay_t delay = backoff_init_;
             while (true) {
-                shoulder_result_t r = parent->get_rshoulder_result(idx);
-                if (r == branch::result_ok_) {
+                state_machine_result_t r = parent->get_rshoulder_result(idx);
+                if (r == result_ok_) {
                     return static_cast<SpotType*>(
                         parent->link(idx).load(std::memory_order_acquire));
                 }
-                if (r == branch::result_fail_) {
+                if (r == result_fail_) {
                     return nullptr;  // OOM in winner, no node will be published.
                 }
                 // r == result_pending_: winner still working.
@@ -1109,7 +1215,7 @@ namespace thort {
                                 delete to_del;
                                 to_del = next;
                             }
-                            cur->set_lshoulder_result(branch::result_fail_);
+                            cur->set_lshoulder_result(result_fail_);
                             return nullptr;
                         }
                         new_parent->link(0).store(
@@ -1124,7 +1230,7 @@ namespace thort {
                     // prev = new root, chain_head = B1
 
                     // Read reuse_map AFTER building chain, BEFORE publishing.
-                    if (cur->reuse_map().load(std::memory_order_acquire) != block_map_t(0)) {
+                    if (cur->reuse_map().load(std::memory_order_acquire) != all_zeros_) {
                         for (branch* s = chain_head; s;
                              s = static_cast<branch*>(s->get_parent())) {
                             s->reuse_map().fetch_or(
@@ -1137,7 +1243,7 @@ namespace thort {
 
                     // Publish new root.
                     root_.store(prev, std::memory_order_release);
-                    cur->set_lshoulder_result(branch::result_ok_);
+                    cur->set_lshoulder_result(result_ok_);
 
                     cur = prev;
                     break;
@@ -1146,9 +1252,9 @@ namespace thort {
                 // Loser: spin on result.
                 delay_t delay = backoff_init_;
                 while (true) {
-                    shoulder_result_t r = cur->get_lshoulder_result();
-                    if (r == branch::result_ok_) break;
-                    if (r == branch::result_fail_) return nullptr;
+                    state_machine_result_t r = cur->get_lshoulder_result();
+                    if (r == result_ok_) break;
+                    if (r == result_fail_) return nullptr;
                     backoff_(delay);
                 }
             }
@@ -1160,8 +1266,8 @@ namespace thort {
             // First write: set child's bit in immediate parent.
             block_map_t mask = block_map_t(1) << child_idx;
             block_map_t old = parent->reuse_map().fetch_or(mask, std::memory_order_acq_rel);
-            if (old & mask) return;  // Our bit was already set at this level; nothing changed, stop propagation.
-            if (old != 0) return;    // Map was already non-zero before this write; ancestors are already marked.
+            if (old & mask) return;         // Our bit was already set at this level; nothing changed, stop propagation.
+            if (old != all_zeros_) return;  // Map was already non-zero before this write; ancestors are already marked.
 
             // Continue up the branch chain.
             branch* cur = parent;
@@ -1171,13 +1277,13 @@ namespace thort {
                     if (cur->is_lshoulder_busy()) {
                         delay_t delay = backoff_init_;
                         while (true) {
-                            shoulder_result_t r = cur->get_lshoulder_result();
-                            if (r == branch::result_ok_) {
+                            state_machine_result_t r = cur->get_lshoulder_result();
+                            if (r == result_ok_) {
                                 p = static_cast<branch*>(cur->get_parent());
                                 if (p) break;
                                 return;
                             }
-                            if (r == branch::result_fail_) return;
+                            if (r == result_fail_) return;
                             backoff_(delay);
                         }
                         continue;
@@ -1186,8 +1292,8 @@ namespace thort {
                 }
                 mask = block_map_t(1) << cur->index_in_parent();
                 old = p->reuse_map().fetch_or(mask, std::memory_order_acq_rel);
-                if (old & mask) return;  // Our bit was already set at this level; nothing changed, stop propagation.
-                if (old != 0) return;    // Map was already non-zero before this write; ancestors are already marked.
+                if (old & mask) return;         // Our bit was already set at this level; nothing changed, stop propagation.
+                if (old != all_zeros_) return;  // Map was already non-zero before this write; ancestors are already marked.
                 cur = p;
             }
         }
@@ -1207,13 +1313,13 @@ namespace thort {
                     if (cur->is_lshoulder_busy()) {
                         delay_t delay = backoff_init_;
                         while (true) {
-                            shoulder_result_t r = cur->get_lshoulder_result();
-                            if (r == branch::result_ok_) {
+                            state_machine_result_t r = cur->get_lshoulder_result();
+                            if (r == result_ok_) {
                                 p = static_cast<branch*>(cur->get_parent());
                                 if (p) break;
                                 return;
                             }
-                            if (r == branch::result_fail_) return;
+                            if (r == result_fail_) return;
                             backoff_(delay);
                         }
                         continue;
@@ -1237,7 +1343,7 @@ namespace thort {
 
         [[nodiscard]] static inline depth_t required_depth_for_(index_t index) noexcept {
             const path_t path = index >> bits_per_level_;
-            if (path == 0) {
+            if (path == all_zeros_) {
                 return 1;
             }
             // Bits needed to represent path.
@@ -1256,11 +1362,6 @@ namespace thort {
             std::atomic_signal_fence(std::memory_order_seq_cst);
 #endif
         }
-
-        // static inline void cas_pause_() noexcept {
-        //     cpu_relax_();
-        //     cpu_relax_();
-        // }
 
         [[nodiscard]] static inline slot_t pick_set_bit_(
             block_map_t map, seed_t seed) noexcept {

@@ -352,8 +352,8 @@ namespace thort::tests {
 
             std::ostringstream out;
             out << title << '\n';
-            out << "  победитель: " << ranked.front()->implementation << '\n';
-            out << "  реализации:\n";
+            out << "  winner: " << ranked.front()->implementation << '\n';
+            out << "  implementations:\n";
 
             const auto append_impl = [&](const bench_result_t& result,
                                          const memory_stats_t* memory) {
@@ -374,7 +374,7 @@ namespace thort::tests {
             append_impl(mutex_result, mutex_mem);
             append_impl(spin_result, spin_mem);
 
-            out << "  ускорение vault:\n";
+            out << "  vault speedup:\n";
             out << "    vs mutex: " << format_double(speedup_mutex, 3) << "x\n";
             out << "    vs atomic_flag: " << format_double(speedup_spin, 3) << "x";
 
@@ -749,19 +749,224 @@ namespace thort::tests {
             ++metrics.checks;
         }
 
+        struct reuse_memory_snapshot_t final {
+            std::string phase;
+            std::uint64_t frontier_slots = 0ULL;
+            std::uint64_t live_slots = 0ULL;
+            std::uint64_t free_slots = 0ULL;
+            std::uint64_t created_crates = 0ULL;
+            std::uint64_t non_empty_crates = 0ULL;
+            std::uint64_t allocated_data_bytes = 0ULL;
+            memory_stats_t memory{};
+            double live_density = 0.0;
+            double crate_fill_density = 0.0;
+        };
+
+        template <typename T>
+        [[nodiscard]] memory_stats_t estimate_vault_memory_layout(
+            std::uint64_t frontier_slots,
+            std::uint64_t live_slots,
+            std::uint64_t non_empty_crates) {
+            struct spot_shadow {
+                std::atomic<std::uint64_t> reuse_map;
+                std::atomic<void*> parent;
+                std::uint8_t type;
+                std::uint8_t index_in_parent;
+            };
+
+            struct branch_shadow final : public spot_shadow {
+                std::atomic<void*> links[64];
+                std::uint8_t depth;
+                std::atomic_flag right_flags[64];
+                std::atomic<std::uint8_t> right_results[16];
+                std::atomic_flag left_flag;
+                std::atomic<std::uint8_t> left_result;
+            };
+
+            struct crate_shadow final : public spot_shadow {
+                std::atomic<std::uint8_t> slots_map[64];
+                std::atomic<void*> data;
+                std::atomic<std::uint64_t> alloc_map;
+                std::atomic_flag realloc_flag;
+                std::atomic<std::uint8_t> realloc_result;
+            };
+
+            constexpr std::uint64_t slots = 64ULL;
+
+            std::uint64_t created_crates = (frontier_slots + slots - 1ULL) / slots;
+            if (created_crates == 0ULL) {
+                created_crates = 1ULL;
+            }
+            if (non_empty_crates > created_crates) {
+                non_empty_crates = created_crates;
+            }
+
+            std::uint64_t branches = 1ULL;
+            std::uint64_t level_nodes = created_crates;
+            while (level_nodes > slots) {
+                level_nodes = (level_nodes + slots - 1ULL) / slots;
+                branches += level_nodes;
+            }
+
+            memory_stats_t memory;
+            memory.payload_bytes = live_slots * sizeof(T);
+            memory.reserved_bytes =
+                created_crates * sizeof(crate_shadow) +
+                branches * sizeof(branch_shadow) +
+                non_empty_crates * slots * sizeof(T);
+            memory.overhead_bytes =
+                (memory.reserved_bytes > memory.payload_bytes)
+                    ? (memory.reserved_bytes - memory.payload_bytes)
+                    : 0ULL;
+            return memory;
+        }
+
+        template <typename T>
+        [[nodiscard]] reuse_memory_snapshot_t capture_reuse_snapshot(
+            std::string phase,
+            const std::vector<std::uint8_t>& live,
+            std::size_t frontier,
+            std::size_t live_count) {
+            constexpr std::size_t slots = 64U;
+
+            reuse_memory_snapshot_t snapshot;
+            snapshot.phase = std::move(phase);
+            snapshot.frontier_slots = static_cast<std::uint64_t>(frontier);
+            snapshot.live_slots = static_cast<std::uint64_t>(live_count);
+            snapshot.free_slots = snapshot.frontier_slots - snapshot.live_slots;
+            snapshot.created_crates =
+                (snapshot.frontier_slots == 0ULL)
+                    ? 1ULL
+                    : ((snapshot.frontier_slots + slots - 1ULL) / slots);
+
+            std::uint64_t non_empty_crates = 0ULL;
+            for (std::size_t crate = 0; crate < snapshot.created_crates; ++crate) {
+                const std::size_t begin = crate * slots;
+                const std::size_t end = std::min(frontier, begin + slots);
+                bool has_live = false;
+                for (std::size_t idx = begin; idx < end; ++idx) {
+                    if (idx < live.size() && live[idx] != 0U) {
+                        has_live = true;
+                        break;
+                    }
+                }
+                if (has_live) {
+                    ++non_empty_crates;
+                }
+            }
+
+            snapshot.non_empty_crates = non_empty_crates;
+            snapshot.allocated_data_bytes =
+                snapshot.non_empty_crates * static_cast<std::uint64_t>(slots) * sizeof(T);
+            snapshot.memory = estimate_vault_memory_layout<T>(
+                snapshot.frontier_slots,
+                snapshot.live_slots,
+                snapshot.non_empty_crates);
+
+            snapshot.live_density =
+                (snapshot.frontier_slots == 0ULL)
+                    ? 0.0
+                    : static_cast<double>(snapshot.live_slots) /
+                          static_cast<double>(snapshot.frontier_slots);
+
+            const std::uint64_t non_empty_capacity =
+                snapshot.non_empty_crates * static_cast<std::uint64_t>(slots);
+            snapshot.crate_fill_density =
+                (non_empty_capacity == 0ULL)
+                    ? 0.0
+                    : static_cast<double>(snapshot.live_slots) /
+                          static_cast<double>(non_empty_capacity);
+            return snapshot;
+        }
+
+        [[nodiscard]] std::string make_hist_bar(
+            std::uint64_t value,
+            std::uint64_t max_value,
+            std::size_t width,
+            char fill_char) {
+            if (width == 0U) {
+                return {};
+            }
+
+            if (max_value == 0ULL) {
+                max_value = 1ULL;
+            }
+
+            std::size_t filled = static_cast<std::size_t>(
+                (static_cast<long double>(value) * static_cast<long double>(width)) /
+                static_cast<long double>(max_value));
+
+            if (value > 0ULL && filled == 0U) {
+                filled = 1U;
+            }
+            if (filled > width) {
+                filled = width;
+            }
+
+            std::string bar(width, '.');
+            for (std::size_t idx = 0; idx < filled; ++idx) {
+                bar[idx] = fill_char;
+            }
+            return bar;
+        }
+
+        inline void append_memory_dynamics_histogram(
+            case_metrics_t& metrics,
+            const std::vector<reuse_memory_snapshot_t>& snapshots) {
+            if (snapshots.empty()) {
+                return;
+            }
+
+            std::uint64_t max_reserved = 1ULL;
+            std::uint64_t max_payload = 1ULL;
+            std::uint64_t max_data = 1ULL;
+            for (const reuse_memory_snapshot_t& snapshot : snapshots) {
+                max_reserved = std::max(max_reserved, snapshot.memory.reserved_bytes);
+                max_payload = std::max(max_payload, snapshot.memory.payload_bytes);
+                max_data = std::max(max_data, snapshot.allocated_data_bytes);
+            }
+
+            std::ostringstream out;
+            out << "memory dynamics histogram (bootstrap -> churn -> reclaim)\n";
+            for (const reuse_memory_snapshot_t& snapshot : snapshots) {
+                out << "phase=" << snapshot.phase
+                    << " | frontier=" << snapshot.frontier_slots
+                    << " | live=" << snapshot.live_slots
+                    << " | free=" << snapshot.free_slots
+                    << " | crates=" << snapshot.non_empty_crates << "/" << snapshot.created_crates
+                    << " | live_density=" << format_double(snapshot.live_density, 3)
+                    << " | crate_fill=" << format_double(snapshot.crate_fill_density, 3)
+                    << "\n";
+
+                out << "  reserved |"
+                    << make_hist_bar(snapshot.memory.reserved_bytes, max_reserved, 30U, '#')
+                    << "| " << format_bytes(snapshot.memory.reserved_bytes) << "\n";
+
+                out << "  payload  |"
+                    << make_hist_bar(snapshot.memory.payload_bytes, max_payload, 30U, '=')
+                    << "| " << format_bytes(snapshot.memory.payload_bytes) << "\n";
+
+                out << "  data_blk |"
+                    << make_hist_bar(snapshot.allocated_data_bytes, max_data, 30U, '+')
+                    << "| " << format_bytes(snapshot.allocated_data_bytes) << "\n";
+            }
+
+            metrics.add_note(out.str());
+        }
+
     }  // namespace
 
     void register_benchmark_tests(runner_t& runner) {
-        runner.run_case("bench/push_back bulk: скорость + память", [&](case_metrics_t& metrics) {
+        runner.run_case("bench/push_back bulk: throughput + memory", [&](case_metrics_t& metrics) {
             const std::uint32_t workers = runner.limits().worker_threads;
 
             run_push_profile<int>(metrics, runner.limits(), runner.config(), workers, "int", 500000ULL, 1800000ULL);
             run_push_profile<blob_32kb_t>(metrics, runner.limits(), runner.config(), workers, "blob_32kb_t", 64ULL, 256ULL);
 
-            metrics.add_note("Сценарий push_back_bulk: одинаковый объем операций на поток, синхронный старт, скорость и модель памяти payload/reserved/overhead.");
+            metrics.add_note("push_back_bulk scenario: equal operation volume per worker, synchronized start, throughput, and payload/reserved/overhead memory model.");
         });
 
-        runner.run_case("bench/delete+read+write: честные пары", [&](case_metrics_t& metrics) {
+        runner.run_case("bench/delete+read+write: fair pairs", [&](case_metrics_t& metrics) {
             const std::uint32_t workers = runner.limits().worker_threads;
             const std::uint64_t base_ops = runner.config().run_heavy ? 120000ULL : 24000ULL;
             const std::uint64_t rw_per_worker = cap_per_worker_by_memory<int>(runner.limits(), workers, base_ops);
@@ -783,7 +988,7 @@ namespace thort::tests {
 
             append_matchup_tree(
                 metrics,
-                "erase: vault::erase vs полноценный vector::erase(begin+idx)",
+                "erase: vault::erase vs full vector::erase(begin+idx)",
                 erase_vault,
                 erase_mutex,
                 erase_spin);
@@ -813,7 +1018,7 @@ namespace thort::tests {
                     rw_per_worker,
                     read_prefill);
 
-            append_matchup_tree(metrics, "read: random read на одинаковом prefill", read_vault, read_mutex, read_spin);
+            append_matchup_tree(metrics, "read: random read with identical prefill", read_vault, read_mutex, read_spin);
             metrics.operations += read_vault.operations + read_mutex.operations + read_spin.operations;
             ++metrics.checks;
 
@@ -832,18 +1037,18 @@ namespace thort::tests {
 
             append_matchup_tree(
                 metrics,
-                "write: emplace(reuse) parity для vault и vector",
+                "write: emplace(reuse) parity for vault and vector",
                 write_vault,
                 write_mutex,
                 write_spin);
             metrics.operations += write_vault.operations + write_mutex.operations + write_spin.operations;
             ++metrics.checks;
 
-            metrics.add_note("Для всех пар используется один и тот же worker_count и синхронный старт потоков.");
-            metrics.add_note("Erase-пара ограничена отдельным cap, потому что полный vector::erase(begin+idx) имеет O(n^2) стоимость на больших n; сравнение остается честным, так как объем erase одинаков для всех реализаций.");
+            metrics.add_note("All pairs use the same worker_count and synchronized worker start.");
+            metrics.add_note("The erase pair uses a dedicated cap because full vector::erase(begin+idx) is O(n^2) at large n; comparison remains fair since erase volume is equal across implementations.");
         });
 
-        runner.run_case("bench/mixed: одинаковый объем операций", [&](case_metrics_t& metrics) {
+        runner.run_case("bench/mixed: equal operation volume", [&](case_metrics_t& metrics) {
             const std::uint32_t workers = runner.limits().worker_threads;
             const std::uint64_t desired = runner.config().run_heavy ? 12000ULL : 3500ULL;
             const std::uint64_t per_worker =
@@ -867,17 +1072,237 @@ namespace thort::tests {
 
             append_matchup_tree(
                 metrics,
-                "mixed(all-ops): push/emplace/erase/read/write с одинаковым RNG-профилем и объемом",
+                "mixed(all-ops): push/emplace/erase/read/write with identical RNG profile and volume",
                 vault_result,
                 mutex_result,
                 spin_result);
 
             metrics.operations += vault_result.operations + mutex_result.operations + spin_result.operations;
             ++metrics.checks;
-            metrics.add_note("Mixed case намеренно эквивалентный: одинаковые сиды RNG по worker_id, одинаковая доля операций и одинаковое число шагов.");
+            metrics.add_note("Mixed case is intentionally equivalent: same RNG seeds per worker_id, same operation mix, and same step count.");
         });
 
-        runner.run_case("bench/structs: sweep размеров и layout (multi-thread)", [&](case_metrics_t& metrics) {
+        runner.run_case("bench/vault: memory dynamics and reuse efficiency", [&](case_metrics_t& metrics) {
+            using value_t = blob_4kb_t;
+            using adapter_t = vault_adapter_t<value_t>;
+
+            adapter_t adapter;
+            constexpr std::size_t crate_slots = 64U;
+
+            const std::size_t initial_crates = profile_value<std::size_t>(
+                runner.config(),
+                72U,
+                224U,
+                4U,
+                24U);
+            const std::size_t initial_slots = initial_crates * crate_slots;
+            const std::size_t churn_iters = profile_value<std::size_t>(
+                runner.config(),
+                12000U,
+                70000U,
+                8U,
+                2000U);
+
+            std::vector<std::uint8_t> live(initial_slots, 0U);
+            std::size_t frontier = 0U;
+            std::size_t live_count = 0U;
+
+            std::uint64_t operations_done = 0ULL;
+            std::uint64_t emplace_total = 0ULL;
+            std::uint64_t reuse_hits = 0ULL;
+            std::uint64_t fallback_hits = 0ULL;
+            std::uint64_t unexpected_fallback_hits = 0ULL;
+            std::uint64_t overwrite_hits = 0ULL;
+            std::uint64_t erase_live_hits = 0ULL;
+
+            std::vector<reuse_memory_snapshot_t> snapshots;
+            snapshots.reserve(8U);
+
+            const auto take_snapshot = [&](std::string phase) {
+                snapshots.push_back(capture_reuse_snapshot<value_t>(
+                    std::move(phase),
+                    live,
+                    frontier,
+                    live_count));
+            };
+
+            for (std::size_t idx = 0; idx < initial_slots; ++idx) {
+                const std::size_t inserted = adapter.push_back(make_seeded_value<value_t>(idx + 1U));
+                ++operations_done;
+                expect_equal(metrics, inserted, idx, "memory-dynamics bootstrap push_back must be sequential");
+                live[idx] = 1U;
+            }
+            frontier = initial_slots;
+            live_count = initial_slots;
+            take_snapshot("bootstrap");
+
+            for (std::size_t crate = 1U; crate < initial_crates; crate += 3U) {
+                const std::size_t begin = crate * crate_slots;
+                const std::size_t end = std::min(frontier, begin + crate_slots);
+                for (std::size_t idx = begin; idx < end; ++idx) {
+                    const bool erased = adapter.erase(idx);
+                    ++operations_done;
+                    expect_true(metrics, erased, "memory-dynamics full-wave erase must succeed");
+                    if (live[idx] != 0U) {
+                        live[idx] = 0U;
+                        --live_count;
+                        ++erase_live_hits;
+                    }
+                }
+            }
+            take_snapshot("erase_full_wave");
+
+            for (std::size_t idx = 0; idx < frontier; idx += 5U) {
+                if (((idx / crate_slots) % 4U) != 0U) {
+                    continue;
+                }
+                const bool erased = adapter.erase(idx);
+                ++operations_done;
+                expect_true(metrics, erased, "memory-dynamics partial-wave erase must succeed");
+                if (live[idx] != 0U) {
+                    live[idx] = 0U;
+                    --live_count;
+                    ++erase_live_hits;
+                }
+            }
+            take_snapshot("erase_partial_wave");
+
+            const auto do_emplace = [&](std::uint64_t seed) {
+                const std::size_t frontier_before = frontier;
+                const std::size_t free_before = frontier_before - live_count;
+
+                const std::size_t idx = adapter.emplace(make_seeded_value<value_t>(seed));
+                ++operations_done;
+                ++emplace_total;
+                expect_true(metrics, idx != adapter_t::invalid_index, "memory-dynamics emplace returned invalid_index");
+
+                if (idx >= live.size()) {
+                    live.resize(idx + 1U, 0U);
+                }
+
+                if (idx >= frontier_before) {
+                    ++fallback_hits;
+                    frontier = idx + 1U;
+                    if (free_before > 0U) {
+                        ++unexpected_fallback_hits;
+                    }
+                } else {
+                    ++reuse_hits;
+                    if (live[idx] != 0U) {
+                        ++overwrite_hits;
+                    }
+                }
+
+                if (live[idx] == 0U) {
+                    live[idx] = 1U;
+                    ++live_count;
+                }
+
+                return idx;
+            };
+
+            const std::size_t refill_ops = frontier - live_count;
+            const bench_result_t refill_perf = run_benchmark(
+                "vault<blob_4kb_t>",
+                "refill_after_mass_erase",
+                static_cast<std::uint64_t>(refill_ops),
+                [&]() -> std::uint64_t {
+                    std::uint64_t checksum = 0ULL;
+                    for (std::size_t iter = 0; iter < refill_ops; ++iter) {
+                        checksum ^= do_emplace(0xA5000000ULL + iter);
+                    }
+                    return checksum;
+                });
+            take_snapshot("refill_all_free");
+
+            const std::size_t crates_after_refill =
+                (frontier == 0U) ? 0U : ((frontier + crate_slots - 1U) / crate_slots);
+            for (std::size_t crate = 0; crate < crates_after_refill; crate += 4U) {
+                const std::size_t begin = crate * crate_slots;
+                const std::size_t end = std::min(frontier, begin + crate_slots);
+                for (std::size_t idx = begin; idx < end; ++idx) {
+                    const bool erased = adapter.erase(idx);
+                    ++operations_done;
+                    expect_true(metrics, erased, "memory-dynamics reclaim-wave erase must succeed");
+                    if (idx < live.size() && live[idx] != 0U) {
+                        live[idx] = 0U;
+                        --live_count;
+                        ++erase_live_hits;
+                    }
+                }
+            }
+            take_snapshot("reclaim_wave_2");
+
+            std::mt19937_64 churn_rng(0xE7037ED1A0B428DBULL);
+            const bench_result_t churn_perf = run_benchmark(
+                "vault<blob_4kb_t>",
+                "steady_erase_emplace_churn",
+                static_cast<std::uint64_t>(churn_iters),
+                [&]() -> std::uint64_t {
+                    std::uint64_t checksum = 0ULL;
+                    for (std::size_t iter = 0; iter < churn_iters; ++iter) {
+                        const std::uint32_t op = static_cast<std::uint32_t>(churn_rng() % 100U);
+
+                        if (op < 48U && frontier > 0U) {
+                            const std::size_t idx = churn_rng() % frontier;
+                            const bool erased = adapter.erase(idx);
+                            ++operations_done;
+                            if (idx < live.size() && live[idx] != 0U) {
+                                expect_true(metrics, erased, "memory-dynamics churn erase on live slot must succeed");
+                                live[idx] = 0U;
+                                --live_count;
+                                ++erase_live_hits;
+                                checksum ^= (idx + 1U);
+                            }
+                            continue;
+                        }
+
+                        checksum ^= do_emplace((churn_rng() ^ (static_cast<std::uint64_t>(iter) << 17U)) & 0x7FFFFFFFFFFFFFFFULL);
+                    }
+                    return checksum;
+                });
+            take_snapshot("steady_churn");
+
+            expect_true(metrics, emplace_total > 0ULL, "memory-dynamics: expected at least one emplace");
+            expect_true(metrics, reuse_hits > 0ULL, "memory-dynamics: expected reuse of freed slots");
+            expect_equal(metrics, overwrite_hits, std::uint64_t(0), "memory-dynamics: emplace must not hit an already occupied slot");
+
+            const double reuse_density =
+                static_cast<double>(reuse_hits) /
+                static_cast<double>(std::max<std::uint64_t>(1ULL, emplace_total));
+            const double fallback_ratio =
+                static_cast<double>(fallback_hits) /
+                static_cast<double>(std::max<std::uint64_t>(1ULL, emplace_total));
+            const double unexpected_fallback_ratio =
+                static_cast<double>(unexpected_fallback_hits) /
+                static_cast<double>(std::max<std::uint64_t>(1ULL, emplace_total));
+
+            metrics.operations += operations_done;
+            ++metrics.checks;
+
+            std::ostringstream summary;
+            summary << "reuse metrics: emplace_total=" << emplace_total
+                    << ", reuse_hits=" << reuse_hits
+                    << ", fallback_hits=" << fallback_hits
+                    << ", unexpected_fallback=" << unexpected_fallback_hits
+                    << ", erase_live_hits=" << erase_live_hits
+                    << ", reuse_density=" << format_double(reuse_density, 4)
+                    << ", fallback_ratio=" << format_double(fallback_ratio, 4)
+                    << ", unexpected_fallback_ratio=" << format_double(unexpected_fallback_ratio, 6);
+            metrics.add_note(summary.str());
+
+            std::ostringstream perf;
+            perf << "perf refill: ns/op=" << format_double(refill_perf.ns_per_op, 3)
+                 << ", mops=" << format_double(refill_perf.mops, 3)
+                 << " | perf churn: ns/op=" << format_double(churn_perf.ns_per_op, 3)
+                 << ", mops=" << format_double(churn_perf.mops, 3);
+            metrics.add_note(perf.str());
+
+            append_memory_dynamics_histogram(metrics, snapshots);
+            metrics.add_note("This case shows memory dynamics after bootstrap, erase waves, refill, and repeated whole-crate reclaim.");
+        });
+
+        runner.run_case("bench/structs: size and layout sweep (multi-thread)", [&](case_metrics_t& metrics) {
             const std::uint32_t workers = runner.limits().worker_threads;
 
             run_push_profile<blob_4kb_t>(metrics, runner.limits(), runner.config(), workers, "blob_4kb_t", 256ULL, 1024ULL);
@@ -894,7 +1319,7 @@ namespace thort::tests {
             run_push_profile<non_trivial_blob_8kb_t>(metrics, runner.limits(), runner.config(), workers, "non_trivial_blob_8kb_t", 80ULL, 256ULL);
             run_push_profile<non_trivial_blob_32kb_t>(metrics, runner.limits(), runner.config(), workers, "non_trivial_blob_32kb_t", 32ULL, 96ULL);
 
-            metrics.add_note("Sweep покрывает 4/8/16/32/64/128 KiB и 1 MiB, включая packed и non-trivial destructible структуры.");
+            metrics.add_note("Sweep covers 4/8/16/32/64/128 KiB and 1 MiB, including packed and non-trivial destructible structures.");
         });
     }
 

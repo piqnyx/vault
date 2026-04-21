@@ -86,8 +86,8 @@ namespace thort::tests {
                 const int value = static_cast<int>(rng() & 0x7FFFFFFFU);
                 const std::size_t idx = vault.push_back(value);
                 ++metrics.operations;
-                expect_true(metrics, idx != int_vault_t::invalid_index, "push_back вернул invalid_index");
-                expect_true(metrics, idx >= index_base, "push_back вернул индекс ниже base");
+                expect_true(metrics, idx != int_vault_t::invalid_index, "push_back returned invalid_index");
+                expect_true(metrics, idx >= index_base, "push_back returned index below base");
 
                 const std::size_t logical_idx = idx - index_base;
                 ensure_state_capacity(logical_idx, values, exists, live);
@@ -101,8 +101,8 @@ namespace thort::tests {
                 const int value = static_cast<int>((rng() ^ 0xA5A5A5A5ULL) & 0x7FFFFFFFU);
                 const std::size_t idx = vault.emplace(value);
                 ++metrics.operations;
-                expect_true(metrics, idx != int_vault_t::invalid_index, "emplace вернул invalid_index");
-                expect_true(metrics, idx >= index_base, "emplace вернул индекс ниже base");
+                expect_true(metrics, idx != int_vault_t::invalid_index, "emplace returned invalid_index");
+                expect_true(metrics, idx >= index_base, "emplace returned index below base");
 
                 const std::size_t logical_idx = idx - index_base;
                 ensure_state_capacity(logical_idx, values, exists, live);
@@ -117,14 +117,14 @@ namespace thort::tests {
                 if (logical_idx == int_vault_t::invalid_index) {
                     const bool erased = vault.erase(index_base + values.size() + 64U);
                     ++metrics.operations;
-                    expect_true(metrics, !erased, "erase не должен проходить на несуществующем индексе");
+                    expect_true(metrics, !erased, "erase must fail for a non-existent index");
                     return;
                 }
 
                 const bool expected = (exists[logical_idx] != 0U);
                 const bool erased = vault.erase(to_physical(logical_idx));
                 ++metrics.operations;
-                expect_equal(metrics, erased, expected, "erase вернул неожиданный результат");
+                expect_equal(metrics, erased, expected, "erase returned unexpected result");
 
                 if (expected) {
                     live[logical_idx] = 0U;
@@ -139,7 +139,7 @@ namespace thort::tests {
                     const std::size_t idx = vault.push_back(seed_value);
                     ++metrics.operations;
                     expect_true(metrics, idx != int_vault_t::invalid_index, "bootstrap read push_back invalid");
-                    expect_true(metrics, idx >= index_base, "bootstrap read push_back вернул индекс ниже base");
+                    expect_true(metrics, idx >= index_base, "bootstrap read push_back returned index below base");
 
                     logical_idx = idx - index_base;
                     ensure_state_capacity(logical_idx, values, exists, live);
@@ -150,11 +150,11 @@ namespace thort::tests {
 
                 auto guard = read_vault[to_physical(logical_idx)];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "read access должен быть валиден для live индекса");
+                expect_true(metrics, guard.valid(), "read access must be valid for a live index");
 
                 const int* ptr = guard.get();
-                expect_true(metrics, ptr != nullptr, "read access должен вернуть указатель");
-                expect_equal(metrics, *ptr, values[logical_idx], "read access значение не совпало");
+                expect_true(metrics, ptr != nullptr, "read access must return pointer");
+                expect_equal(metrics, *ptr, values[logical_idx], "read access value mismatch");
                 return;
             }
 
@@ -165,7 +165,7 @@ namespace thort::tests {
                 const std::size_t idx = vault.push_back(seed_value);
                 ++metrics.operations;
                 expect_true(metrics, idx != int_vault_t::invalid_index, "bootstrap write push_back invalid");
-                expect_true(metrics, idx >= index_base, "bootstrap write push_back вернул индекс ниже base");
+                expect_true(metrics, idx >= index_base, "bootstrap write push_back returned index below base");
 
                 logical_idx = idx - index_base;
                 ensure_state_capacity(logical_idx, values, exists, live);
@@ -176,10 +176,10 @@ namespace thort::tests {
 
             auto guard = vault[to_physical(logical_idx)];
             ++metrics.operations;
-            expect_true(metrics, guard.valid(), "write access должен быть валиден для live индекса");
+            expect_true(metrics, guard.valid(), "write access must be valid for a live index");
 
             int* ptr = guard.get();
-            expect_true(metrics, ptr != nullptr, "write access должен вернуть указатель");
+            expect_true(metrics, ptr != nullptr, "write access must return pointer");
             const int next_value = static_cast<int>((rng() ^ 0x5A5A5A5AULL) & 0x7FFFFFFFU);
             *ptr = next_value;
             values[logical_idx] = next_value;
@@ -219,14 +219,14 @@ namespace thort::tests {
                 const std::size_t idx =
                     vault.push_back(make_complex(seed, dynamic_size));
                 ++metrics.operations;
-                expect_true(metrics, idx != complex_vault_t::invalid_index, "complex push_back вернул invalid_index");
-                expect_true(metrics, idx >= index_base, "complex push_back вернул индекс ниже base");
+                expect_true(metrics, idx != complex_vault_t::invalid_index, "complex push_back returned invalid_index");
+                expect_true(metrics, idx >= index_base, "complex push_back returned index below base");
 
                 const std::size_t logical_idx = idx - index_base;
                 ensure_complex_state_capacity(logical_idx, checksums, exists, live);
                 auto guard = read_vault[to_physical(logical_idx)];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "complex push_back: слот должен быть валиден");
+                expect_true(metrics, guard.valid(), "complex push_back: slot must be valid");
                 checksums[logical_idx] = guard->checksum();
                 exists[logical_idx] = 1U;
                 live[logical_idx] = 1U;
@@ -240,14 +240,14 @@ namespace thort::tests {
                 const std::size_t idx =
                     vault.emplace(make_complex(seed, dynamic_size));
                 ++metrics.operations;
-                expect_true(metrics, idx != complex_vault_t::invalid_index, "complex emplace вернул invalid_index");
-                expect_true(metrics, idx >= index_base, "complex emplace вернул индекс ниже base");
+                expect_true(metrics, idx != complex_vault_t::invalid_index, "complex emplace returned invalid_index");
+                expect_true(metrics, idx >= index_base, "complex emplace returned index below base");
 
                 const std::size_t logical_idx = idx - index_base;
                 ensure_complex_state_capacity(logical_idx, checksums, exists, live);
                 auto guard = read_vault[to_physical(logical_idx)];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "complex emplace: слот должен быть валиден");
+                expect_true(metrics, guard.valid(), "complex emplace: slot must be valid");
                 checksums[logical_idx] = guard->checksum();
                 exists[logical_idx] = 1U;
                 live[logical_idx] = 1U;
@@ -259,14 +259,14 @@ namespace thort::tests {
                 if (logical_idx == complex_vault_t::invalid_index) {
                     const bool erased = vault.erase(index_base + checksums.size() + 64U);
                     ++metrics.operations;
-                    expect_true(metrics, !erased, "complex erase не должен проходить на несуществующем индексе");
+                    expect_true(metrics, !erased, "complex erase must fail for a non-existent index");
                     return;
                 }
 
                 const bool expected = (exists[logical_idx] != 0U);
                 const bool erased = vault.erase(to_physical(logical_idx));
                 ++metrics.operations;
-                expect_equal(metrics, erased, expected, "complex erase вернул неожиданный результат");
+                expect_equal(metrics, erased, expected, "complex erase returned unexpected result");
 
                 if (expected) {
                     live[logical_idx] = 0U;
@@ -283,13 +283,13 @@ namespace thort::tests {
                     const std::size_t idx = vault.push_back(make_complex(seed, dynamic_size));
                     ++metrics.operations;
                     expect_true(metrics, idx != complex_vault_t::invalid_index, "complex bootstrap read push_back invalid");
-                    expect_true(metrics, idx >= index_base, "complex bootstrap read push_back вернул индекс ниже base");
+                    expect_true(metrics, idx >= index_base, "complex bootstrap read push_back returned index below base");
 
                     logical_idx = idx - index_base;
                     ensure_complex_state_capacity(logical_idx, checksums, exists, live);
                     auto boot_guard = read_vault[to_physical(logical_idx)];
                     ++metrics.operations;
-                    expect_true(metrics, boot_guard.valid(), "complex bootstrap read: слот должен быть валиден");
+                    expect_true(metrics, boot_guard.valid(), "complex bootstrap read: slot must be valid");
                     checksums[logical_idx] = boot_guard->checksum();
                     exists[logical_idx] = 1U;
                     live[logical_idx] = 1U;
@@ -297,9 +297,9 @@ namespace thort::tests {
 
                 auto guard = read_vault[to_physical(logical_idx)];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "complex read должен быть валиден для live индекса");
-                expect_true(metrics, !guard->title.empty(), "complex read вернул пустой title");
-                expect_equal(metrics, guard->checksum(), checksums[logical_idx], "complex read checksum не совпал");
+                expect_true(metrics, guard.valid(), "complex read must be valid for a live index");
+                expect_true(metrics, !guard->title.empty(), "complex read returned empty title");
+                expect_equal(metrics, guard->checksum(), checksums[logical_idx], "complex read checksum mismatch");
                 return;
             }
 
@@ -312,13 +312,13 @@ namespace thort::tests {
                 const std::size_t idx = vault.push_back(make_complex(seed, dynamic_size));
                 ++metrics.operations;
                 expect_true(metrics, idx != complex_vault_t::invalid_index, "complex bootstrap write push_back invalid");
-                expect_true(metrics, idx >= index_base, "complex bootstrap write push_back вернул индекс ниже base");
+                expect_true(metrics, idx >= index_base, "complex bootstrap write push_back returned index below base");
 
                 logical_idx = idx - index_base;
                 ensure_complex_state_capacity(logical_idx, checksums, exists, live);
                 auto boot_guard = read_vault[to_physical(logical_idx)];
                 ++metrics.operations;
-                expect_true(metrics, boot_guard.valid(), "complex bootstrap write: слот должен быть валиден");
+                expect_true(metrics, boot_guard.valid(), "complex bootstrap write: slot must be valid");
                 checksums[logical_idx] = boot_guard->checksum();
                 exists[logical_idx] = 1U;
                 live[logical_idx] = 1U;
@@ -326,7 +326,7 @@ namespace thort::tests {
 
             auto guard = vault[to_physical(logical_idx)];
             ++metrics.operations;
-            expect_true(metrics, guard.valid(), "complex write должен быть валиден для live индекса");
+            expect_true(metrics, guard.valid(), "complex write must be valid for a live index");
 
             const std::uint64_t seed = rng() ^ 0xBF58476D1CE4E5B9ULL;
             const std::size_t dynamic_size =
@@ -356,12 +356,12 @@ namespace thort::tests {
             exists.reserve(4096);
             live.reserve(4096);
 
-            // Базовое заполнение, чтобы сразу были валидные индексы для read/write/erase.
+            // Initial fill so valid indices exist immediately for read/write/erase.
             for (std::size_t idx = 0; idx < 256U; ++idx) {
                 const int value = static_cast<int>(idx + 10U);
                 const std::size_t inserted = vault.push_back(value);
                 ++metrics.operations;
-                expect_true(metrics, inserted != int_vault_t::invalid_index, "bootstrap push_back вернул invalid_index");
+                expect_true(metrics, inserted != int_vault_t::invalid_index, "bootstrap push_back returned invalid_index");
                 index_base = std::min(index_base, inserted);
                 bootstrap.emplace_back(inserted, value);
             }
@@ -402,15 +402,15 @@ namespace thort::tests {
 
             const complex_vault_t& read_vault = vault;
 
-            // Базовое заполнение complex-типом, чтобы с первого раунда
-            // были валидные индексы для read/write/erase.
+            // Initial fill with complex records so round one already has
+            // valid indices for read/write/erase.
             for (std::size_t idx = 0; idx < 96U; ++idx) {
                 const std::uint64_t item_seed = seed + static_cast<std::uint64_t>(idx) * 17ULL;
                 const std::size_t dynamic_size = 16U + (idx % 12U);
                 const std::size_t inserted =
                     vault.push_back(make_complex(item_seed, dynamic_size));
                 ++metrics.operations;
-                expect_true(metrics, inserted != complex_vault_t::invalid_index, "complex bootstrap push_back вернул invalid_index");
+                expect_true(metrics, inserted != complex_vault_t::invalid_index, "complex bootstrap push_back returned invalid_index");
                 index_base = std::min(index_base, inserted);
                 bootstrap_indices.push_back(inserted);
             }
@@ -420,7 +420,7 @@ namespace thort::tests {
                 ensure_complex_state_capacity(logical_idx, checksums, exists, live);
                 auto guard = read_vault[physical_idx];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "complex bootstrap slot должен быть валиден");
+                expect_true(metrics, guard.valid(), "complex bootstrap slot must be valid");
                 checksums[logical_idx] = guard->checksum();
                 exists[logical_idx] = 1U;
                 live[logical_idx] = 1U;
@@ -437,7 +437,7 @@ namespace thort::tests {
     }  // namespace
 
     void register_permutation_tests(runner_t& runner) {
-        runner.run_case("mix/permutations: все перестановки 5 операций", [&](case_metrics_t& metrics) {
+        runner.run_case("mix/permutations: all 5-op permutations", [&](case_metrics_t& metrics) {
             std::array<operation_t, 5> ops = {
                 operation_t::push_back,
                 operation_t::emplace,
@@ -465,11 +465,11 @@ namespace thort::tests {
                 }));
 
             std::ostringstream note;
-            note << "Проверено перестановок=" << scenarios << ", раундов на перестановку=" << rounds;
+            note << "Permutations checked=" << scenarios << ", rounds per permutation=" << rounds;
             metrics.add_note(note.str());
         });
 
-        runner.run_case("mix/permutations: комбинации длины 3 с повторениями", [&](case_metrics_t& metrics) {
+        runner.run_case("mix/permutations: length-3 combinations with repetition", [&](case_metrics_t& metrics) {
             constexpr std::array<operation_t, 5> ops = {
                 operation_t::push_back,
                 operation_t::emplace,
@@ -497,11 +497,11 @@ namespace thort::tests {
             }
 
             std::ostringstream note;
-            note << "Проверено комбинаций=" << scenarios << ", раундов на комбинацию=" << rounds;
+            note << "Combinations checked=" << scenarios << ", rounds per combination=" << rounds;
             metrics.add_note(note.str());
         });
 
-        runner.run_case("mix/permutations: комбинации длины 4 с повторениями", [&](case_metrics_t& metrics) {
+        runner.run_case("mix/permutations: length-4 combinations with repetition", [&](case_metrics_t& metrics) {
             constexpr std::array<operation_t, 5> ops = {
                 operation_t::push_back,
                 operation_t::emplace,
@@ -536,11 +536,11 @@ namespace thort::tests {
             }
 
             std::ostringstream note;
-            note << "Проверено комбинаций=" << scenarios << ", раундов на комбинацию=" << rounds;
+            note << "Combinations checked=" << scenarios << ", rounds per combination=" << rounds;
             metrics.add_note(note.str());
         });
 
-        runner.run_case("mix/permutations/complex: комбинации длины 3 с повторениями", [&](case_metrics_t& metrics) {
+        runner.run_case("mix/permutations/complex: length-3 combinations with repetition", [&](case_metrics_t& metrics) {
             constexpr std::array<operation_t, 5> ops = {
                 operation_t::push_back,
                 operation_t::emplace,
@@ -572,7 +572,7 @@ namespace thort::tests {
             }
 
             std::ostringstream note;
-            note << "Проверено комбинаций=" << scenarios << ", раундов на комбинацию=" << rounds;
+            note << "Combinations checked=" << scenarios << ", rounds per combination=" << rounds;
             metrics.add_note(note.str());
         });
     }

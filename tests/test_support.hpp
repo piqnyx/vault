@@ -265,10 +265,10 @@ namespace thort::tests {
                 result.message = ex.what();
             } catch (const std::exception& ex) {
                 result.status = case_status_t::failed;
-                result.message = std::string("необработанное исключение: ") + ex.what();
+                result.message = std::string("unhandled exception: ") + ex.what();
             } catch (...) {
                 result.status = case_status_t::failed;
-                result.message = "необработанное неизвестное исключение";
+                result.message = "unhandled unknown exception";
             }
 
             const auto finished = std::chrono::steady_clock::now();

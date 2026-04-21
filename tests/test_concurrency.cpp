@@ -100,7 +100,7 @@ namespace thort::tests {
                     const std::size_t idx = vault.push_back(value);
                     if (idx == int_vault_t::invalid_index) {
                         std::ostringstream out;
-                        out << "worker=" << worker_id << ": push_back вернул invalid_index";
+                        out << "worker=" << worker_id << ": push_back returned invalid_index";
                         errors[worker_id] = out.str();
                         return;
                     }
@@ -121,12 +121,12 @@ namespace thort::tests {
                 flat.insert(flat.end(), indices.begin(), indices.end());
             }
 
-            expect_equal(metrics, flat.size(), total_ops, "неполный набор индексов после parallel push_back");
+            expect_equal(metrics, flat.size(), total_ops, "incomplete index set after parallel push_back");
 
             std::sort(flat.begin(), flat.end());
             for (std::size_t pos = 1; pos < flat.size(); ++pos) {
                 ++metrics.checks;
-                expect_true(metrics, flat[pos] != flat[pos - 1], "индекс должен быть выдан ровно один раз");
+                expect_true(metrics, flat[pos] != flat[pos - 1], "index must be issued exactly once");
             }
 
             const int_vault_t& read_vault = vault;
@@ -137,19 +137,19 @@ namespace thort::tests {
                     const std::size_t idx = local[iter];
                     auto guard = read_vault[idx];
                     ++metrics.operations;
-                    expect_true(metrics, guard.valid(), "индекс после push_back должен быть валиден");
+                    expect_true(metrics, guard.valid(), "index after push_back must be valid");
 
                     const int expected =
                         static_cast<int>((worker_id << 24U) ^ static_cast<std::uint32_t>(iter));
-                    expect_equal(metrics, *guard, expected, "значение по выданному индексу не соответствует записанному");
+                    expect_equal(metrics, *guard, expected, "value at issued index does not match written value");
                     ++verified_values;
                 }
             }
 
             std::ostringstream note;
-            note << "Потоков=" << workers << ", операций/поток=" << per_worker
-                 << ", всего push_back=" << total_ops
-                 << ", проверено значений=" << verified_values;
+            note << "Workers=" << workers << ", ops/worker=" << per_worker
+                 << ", total_push_back=" << total_ops
+                 << ", values_verified=" << verified_values;
             metrics.add_note(note.str());
         });
 
@@ -157,7 +157,7 @@ namespace thort::tests {
             int_vault_t vault;
             const std::size_t idx = vault.push_back(0);
             ++metrics.operations;
-            expect_true(metrics, idx != int_vault_t::invalid_index, "hotspot должен начинаться с валидного индекса");
+            expect_true(metrics, idx != int_vault_t::invalid_index, "hotspot must start with a valid index");
 
             const std::uint32_t workers_total = runner.limits().worker_threads;
             const std::uint32_t writers = std::max<std::uint32_t>(1U, workers_total / 2U);
@@ -220,10 +220,10 @@ namespace thort::tests {
 
             auto final_guard = read_vault[idx];
             ++metrics.operations;
-            expect_true(metrics, final_guard.valid(), "финальное чтение hotspot должно быть валидным");
+            expect_true(metrics, final_guard.valid(), "final hotspot read must be valid");
 
             const int expected = static_cast<int>(writers * writer_iterations);
-            expect_equal(metrics, *final_guard, expected, "итоговое значение hotspot не совпало с числом инкрементов");
+            expect_equal(metrics, *final_guard, expected, "final hotspot value does not match increment count");
 
             std::uint64_t checksum_total = 0;
             for (std::uint64_t value : reader_checksums) {
@@ -253,7 +253,7 @@ namespace thort::tests {
             for (std::size_t idx = 0; idx < initial; ++idx) {
                 const std::size_t inserted = vault.push_back(static_cast<int>(idx + 1U));
                 ++metrics.operations;
-                expect_equal(metrics, inserted, idx, "предзаполнение push_back должно быть последовательным");
+                expect_equal(metrics, inserted, idx, "prefill push_back must be sequential");
             }
 
             std::vector<std::size_t> erased_indices;
@@ -297,7 +297,7 @@ namespace thort::tests {
                     const std::size_t idx = vault.emplace(static_cast<int>(900000U + pos));
                     if (idx == int_vault_t::invalid_index) {
                         std::ostringstream out;
-                        out << "emplace вернул invalid_index, worker=" << worker_id;
+                        out << "emplace returned invalid_index, worker=" << worker_id;
                         emplace_errors[worker_id] = out.str();
                         return;
                     }
@@ -314,9 +314,9 @@ namespace thort::tests {
             std::vector<std::uint8_t> seen(initial, 0U);
             for (std::size_t idx : reused_indices) {
                 ++metrics.checks;
-                expect_true(metrics, idx < initial, "reuse должен попадать в существующий диапазон");
-                expect_true(metrics, erased_flags[idx] != 0U, "reuse должен выбирать только ранее стертые индексы");
-                expect_true(metrics, seen[idx] == 0U, "reuse не должен повторять индекс");
+                expect_true(metrics, idx < initial, "reuse must stay within existing range");
+                expect_true(metrics, erased_flags[idx] != 0U, "reuse must choose only previously erased indices");
+                expect_true(metrics, seen[idx] == 0U, "reuse must not repeat index");
                 seen[idx] = 1U;
             }
 
@@ -326,7 +326,7 @@ namespace thort::tests {
                     ++restored;
                 }
             }
-            expect_equal(metrics, restored, erased_indices.size(), "не все стертые индексы были восстановлены через emplace");
+            expect_equal(metrics, restored, erased_indices.size(), "not all erased indices were restored via emplace");
 
             std::vector<std::uint8_t> seen_reuse_values(reused_indices.size(), 0U);
             std::size_t seen_reuse_total = 0U;
@@ -335,39 +335,39 @@ namespace thort::tests {
             for (std::size_t idx = 0; idx < initial; ++idx) {
                 auto guard = read_vault[idx];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "после refill каждый индекс из начального диапазона должен быть валиден");
+                expect_true(metrics, guard.valid(), "after refill every index in initial range must be valid");
 
                 if (erased_flags[idx] == 0U) {
                     const int expected = static_cast<int>(idx + 1U);
-                    expect_equal(metrics, *guard, expected, "survivor-слот изменился после конкурентного reuse");
+                    expect_equal(metrics, *guard, expected, "survivor slot changed after concurrent reuse");
                     ++survivors_verified;
                     continue;
                 }
 
                 const int value = *guard;
-                expect_true(metrics, value >= 900000, "reused слот содержит значение ниже диапазона refill");
+                expect_true(metrics, value >= 900000, "reused slot contains value below refill range");
                 expect_true(
                     metrics,
                     value < static_cast<int>(900000U + reused_indices.size()),
-                    "reused слот содержит значение выше диапазона refill");
+                    "reused slot contains value above refill range");
 
                 const std::size_t token = static_cast<std::size_t>(value - 900000);
-                expect_true(metrics, seen_reuse_values[token] == 0U, "reused refill-токен не должен дублироваться");
+                expect_true(metrics, seen_reuse_values[token] == 0U, "reused refill token must not duplicate");
                 seen_reuse_values[token] = 1U;
                 ++seen_reuse_total;
             }
 
-            expect_equal(metrics, survivors_verified, initial - erased_indices.size(), "не все survivor-слоты были проверены");
-            expect_equal(metrics, seen_reuse_total, erased_indices.size(), "не все refill-токены представлены после concurrent reuse");
+            expect_equal(metrics, survivors_verified, initial - erased_indices.size(), "not all survivor slots were verified");
+            expect_equal(metrics, seen_reuse_total, erased_indices.size(), "not all refill tokens are present after concurrent reuse");
 
             std::ostringstream note;
-            note << "Потоков=" << workers << ", начальный объем=" << initial
-                 << ", reuse-слотов=" << erased_indices.size()
-                 << ", проверено survivor=" << survivors_verified;
+            note << "Workers=" << workers << ", initial_volume=" << initial
+                 << ", reuse_slots=" << erased_indices.size()
+                 << ", survivors_checked=" << survivors_verified;
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: разные сценарии по потокам", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: per-thread mixed scenarios", [&](case_metrics_t& metrics) {
             int_vault_t vault;
 
             const std::uint32_t workers = runner.limits().worker_threads;
@@ -381,7 +381,7 @@ namespace thort::tests {
             for (std::size_t idx = 0; idx < initial; ++idx) {
                 const std::size_t inserted = vault.push_back(static_cast<int>(idx + 1U));
                 ++metrics.operations;
-                expect_equal(metrics, inserted, idx, "предзаполнение должно быть последовательным");
+                expect_equal(metrics, inserted, idx, "prefill must be sequential");
             }
 
             std::atomic<std::size_t> frontier{initial};
@@ -555,7 +555,7 @@ namespace thort::tests {
             std::uint64_t total_done = 0U;
             for (std::uint64_t done : done_per_worker) {
                 ++metrics.checks;
-                expect_true(metrics, done > 0U, "поток не выполнил ни одной успешной операции");
+                expect_true(metrics, done > 0U, "thread performed no successful operation");
                 total_done += done;
             }
             metrics.operations += total_done;
@@ -570,22 +570,22 @@ namespace thort::tests {
                     ++valid_samples;
                 }
             }
-            expect_true(metrics, valid_samples > 0U, "после сценариев не найдено ни одного валидного слота");
+            expect_true(metrics, valid_samples > 0U, "no valid slot found after scenarios");
 
             std::ostringstream note;
-            note << "Потоков=" << workers
-                 << ", сценариев=" << 6
-                 << ", итераций/поток=" << iterations
-                 << ", успешных операций=" << total_done
-                 << ", итоговый frontier=" << frontier_final;
+            note << "Workers=" << workers
+                 << ", scenarios=" << 6
+                 << ", iters/worker=" << iterations
+                 << ", successful_ops=" << total_done
+                 << ", frontier_final=" << frontier_final;
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: экстремальное давление на один слот", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: extreme pressure on one slot", [&](case_metrics_t& metrics) {
             int_vault_t vault;
             const std::size_t hot_slot = vault.push_back(1);
             ++metrics.operations;
-            expect_true(metrics, hot_slot != int_vault_t::invalid_index, "hot slot должен иметь валидный индекс");
+            expect_true(metrics, hot_slot != int_vault_t::invalid_index, "hot slot must have a valid index");
 
             const std::uint32_t workers = runner.limits().worker_threads;
             const std::uint32_t participants = std::max<std::uint32_t>(3U, workers);
@@ -658,25 +658,25 @@ namespace thort::tests {
             const std::uint64_t emplaces = emplace_ok.load(std::memory_order_relaxed);
 
             metrics.operations += reads + writes + erases + emplaces;
-            expect_true(metrics, reads > 0U, "нет успешных read-операций под давлением на один слот");
-            expect_true(metrics, writes > 0U, "нет успешных write-операций под давлением на один слот");
-            expect_true(metrics, erases > 0U, "нет успешных erase-операций под давлением на один слот");
-            expect_true(metrics, emplaces > 0U, "нет успешных emplace-операций под давлением на один слот");
+            expect_true(metrics, reads > 0U, "no successful read operations under single-slot pressure");
+            expect_true(metrics, writes > 0U, "no successful write operations under single-slot pressure");
+            expect_true(metrics, erases > 0U, "no successful erase operations under single-slot pressure");
+            expect_true(metrics, emplaces > 0U, "no successful emplace operations under single-slot pressure");
 
             const std::uint64_t moved = unexpected_emplace_index.load(std::memory_order_relaxed);
-            expect_equal(metrics, moved, std::uint64_t(0), "после erase/emplace объект ушел с hot slot индекса");
+            expect_equal(metrics, moved, std::uint64_t(0), "after erase/emplace object moved off hot-slot index");
 
             auto final_guard = read_vault[hot_slot];
             ++metrics.operations;
             if (!final_guard.valid()) {
                 const std::size_t refill = vault.emplace(777);
                 ++metrics.operations;
-                expect_equal(metrics, refill, hot_slot, "восстановление hot slot после теста вернуло другой индекс");
+                expect_equal(metrics, refill, hot_slot, "hot-slot restore after test returned a different index");
             }
 
             std::ostringstream note;
-            note << "Потоков=" << participants
-                 << ", итераций/поток=" << iterations
+            note << "Workers=" << participants
+                 << ", iters/worker=" << iterations
                  << ", read=" << reads
                  << ", write=" << writes
                  << ", erase=" << erases
@@ -684,7 +684,7 @@ namespace thort::tests {
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: очередь readers/writers на одном слоте", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: readers/writers queue on one slot", [&](case_metrics_t& metrics) {
             struct scenario_t final {
                 const char* name;
                 std::uint32_t writers;
@@ -715,7 +715,7 @@ namespace thort::tests {
                 int_vault_t vault;
                 const std::size_t idx = vault.push_back(100);
                 ++metrics.operations;
-                expect_true(metrics, idx != int_vault_t::invalid_index, "scenario setup должен создать валидный hot slot");
+                expect_true(metrics, idx != int_vault_t::invalid_index, "scenario setup must create a valid hot slot");
                 const int_vault_t& read_vault = vault;
 
                 std::atomic<bool> start_primary{false};
@@ -821,7 +821,7 @@ namespace thort::tests {
                 join_threads(queued_threads);
 
                 ++metrics.checks;
-                expect_true(metrics, primary_ready, "первичная группа readers не набрала ожидаемую емкость");
+                expect_true(metrics, primary_ready, "primary reader group did not reach expected capacity");
 
                 if (has_error.load(std::memory_order_acquire)) {
                     fail(error_message);
@@ -831,19 +831,19 @@ namespace thort::tests {
                 const std::uint32_t queued_final = queued_acquired.load(std::memory_order_acquire);
                 const std::uint32_t queued_before = queued_before_release.load(std::memory_order_acquire);
 
-                expect_equal(metrics, writers_final, scenario.writers, "не все writers завершились");
-                expect_equal(metrics, queued_final, scenario.queued_readers, "не все queued readers завершились");
-                expect_equal(metrics, writers_during_hold, std::uint32_t(0), "writer смог пройти пока удерживались первичные readers");
+                expect_equal(metrics, writers_final, scenario.writers, "not all writers completed");
+                expect_equal(metrics, queued_final, scenario.queued_readers, "not all queued readers completed");
+                expect_equal(metrics, writers_during_hold, std::uint32_t(0), "writer passed while primary readers were held");
 
                 if (held_primary >= 63U) {
-                    expect_equal(metrics, queued_during_hold, std::uint32_t(0), "queued readers не должны проходить до release при заполненном лимите");
-                    expect_equal(metrics, queued_before, std::uint32_t(0), "часть queued readers прошла до release_primary");
+                    expect_equal(metrics, queued_during_hold, std::uint32_t(0), "queued readers must not pass before release when the limit is full");
+                    expect_equal(metrics, queued_before, std::uint32_t(0), "some queued readers passed before release_primary");
                 }
 
                 auto guard = read_vault[idx];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "hot slot должен быть валиден после reader/writer очереди");
-                expect_equal(metrics, *guard, 100 + static_cast<int>(scenario.writers), "финальное значение после writers неверно");
+                expect_true(metrics, guard.valid(), "hot slot must be valid after reader/writer queue");
+                expect_equal(metrics, *guard, 100 + static_cast<int>(scenario.writers), "final value after writers is incorrect");
 
                 std::ostringstream note;
                 note << "scenario=" << scenario.name
@@ -859,7 +859,7 @@ namespace thort::tests {
             }
         });
 
-        runner.run_case("concurrency/int: сериализация R-W-R + swarm readers", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: R-W-R serialization + reader swarm", [&](case_metrics_t& metrics) {
             int_vault_t vault;
             const int_vault_t& read_vault = vault;
 
@@ -893,7 +893,7 @@ namespace thort::tests {
                     (static_cast<std::uint32_t>(slot + 1U) << 24U) | 1U;
                 const std::size_t idx = vault.push_back(static_cast<int>(tagged));
                 ++metrics.operations;
-                expect_equal(metrics, idx, slot, "индексы для R-W-R слотов должны быть последовательными");
+                expect_equal(metrics, idx, slot, "indices for R-W-R slots must be sequential");
             }
 
             const std::uint32_t writer_threads = static_cast<std::uint32_t>(slots);
@@ -1030,10 +1030,10 @@ namespace thort::tests {
 
                 auto guard = read_vault[slot];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "финальное чтение slot должно быть валидным");
+                expect_true(metrics, guard.valid(), "final slot read must be valid");
                 const std::uint32_t observed_tag =
                     static_cast<std::uint32_t>(*guard) >> 24U;
-                expect_equal(metrics, observed_tag, static_cast<std::uint32_t>(slot + 1U), "финальный tag slot поврежден");
+                expect_equal(metrics, observed_tag, static_cast<std::uint32_t>(slot + 1U), "final slot tag is corrupted");
             }
 
             std::ostringstream note;
@@ -1046,13 +1046,13 @@ namespace thort::tests {
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: ABA цикл (emplace -> 120 readers -> pressure)", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: ABA cycle (emplace -> 120 readers -> pressure)", [&](case_metrics_t& metrics) {
             int_vault_t vault;
             const int_vault_t& read_vault = vault;
 
             const std::size_t hot_slot = vault.push_back(static_cast<int>(0x3A000001U));
             ++metrics.operations;
-            expect_equal(metrics, hot_slot, std::size_t(0), "ABA hot slot должен быть индексом 0");
+            expect_equal(metrics, hot_slot, std::size_t(0), "ABA hot slot must be index 0");
 
             const std::size_t cycles = profile_value<std::size_t>(
                 runner.config(),
@@ -1083,17 +1083,17 @@ namespace thort::tests {
             for (std::size_t cycle = 0; cycle < cycles; ++cycle) {
                 const bool erased = vault.erase(hot_slot);
                 ++metrics.operations;
-                expect_true(metrics, erased, "ABA: erase hot slot должен быть успешным");
+                expect_true(metrics, erased, "ABA: hot-slot erase must succeed");
 
                 auto erased_guard = read_vault[hot_slot];
                 ++metrics.operations;
-                expect_true(metrics, !erased_guard.valid(), "ABA: read после erase должен быть пустым");
+                expect_true(metrics, !erased_guard.valid(), "ABA: read after erase must be empty");
 
                 const std::uint32_t token =
                     0x3A000000U | (static_cast<std::uint32_t>(cycle + 1U) & 0x0000FFFFU);
                 const std::size_t reused = vault.emplace(static_cast<int>(token));
                 ++metrics.operations;
-                expect_equal(metrics, reused, hot_slot, "ABA: emplace должен вернуть тот же индекс hot slot");
+                expect_equal(metrics, reused, hot_slot, "ABA: emplace must return the same hot-slot index");
 
                 std::vector<std::string> storm_errors(post_emplace_readers);
                 run_workers(post_emplace_readers, [&](std::uint32_t reader_id) {
@@ -1184,13 +1184,13 @@ namespace thort::tests {
                 metrics.operations += static_cast<std::uint64_t>(participants) * pressure_iters;
             }
 
-            expect_true(metrics, storm_reads_ok > 0U, "ABA storm не выполнил чтения");
-            expect_true(metrics, pressure_reads_ok > 0U, "ABA pressure не выполнил чтения");
-            expect_true(metrics, pressure_writes_ok > 0U, "ABA pressure не выполнил записи");
+            expect_true(metrics, storm_reads_ok > 0U, "ABA storm performed no reads");
+            expect_true(metrics, pressure_reads_ok > 0U, "ABA pressure performed no reads");
+            expect_true(metrics, pressure_writes_ok > 0U, "ABA pressure performed no writes");
 
             auto final_guard = read_vault[hot_slot];
             ++metrics.operations;
-            expect_true(metrics, final_guard.valid(), "ABA: финальный hot slot должен быть валиден");
+            expect_true(metrics, final_guard.valid(), "ABA: final hot slot must be valid");
 
             std::ostringstream note;
             note << "cycles=" << cycles
@@ -1204,7 +1204,363 @@ namespace thort::tests {
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: хаос-пермутации rw/erase/emplace", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: race last-erase seal vs emplace swarm (crate64)", [&](case_metrics_t& metrics) {
+            int_vault_t vault;
+            const int_vault_t& read_vault = vault;
+
+            static constexpr std::size_t crate_slots = 64U;
+            static constexpr std::size_t last_slot = crate_slots - 1U;
+            static constexpr std::size_t total_slots = crate_slots * 2U;
+
+            std::vector<int> neighbor_baseline(crate_slots, 0);
+            for (std::size_t idx = 0; idx < total_slots; ++idx) {
+                const int value = (idx < crate_slots)
+                                      ? static_cast<int>(0x51000000U | static_cast<std::uint32_t>(idx))
+                                      : static_cast<int>(0x62000000U | static_cast<std::uint32_t>(idx - crate_slots));
+                const std::size_t inserted = vault.push_back(value);
+                ++metrics.operations;
+                expect_equal(metrics, inserted, idx, "race prefill must return sequential indices");
+
+                if (idx >= crate_slots) {
+                    neighbor_baseline[idx - crate_slots] = value;
+                }
+            }
+
+            const std::uint32_t swarm_threads = std::min<std::uint32_t>(
+                std::max<std::uint32_t>(runner.limits().worker_threads, 4U),
+                16U);
+            const std::size_t cycles = profile_value<std::size_t>(
+                runner.config(),
+                24U,
+                96U,
+                6U,
+                8U);
+
+            std::uint64_t erases_ok = 0U;
+            std::uint64_t emplaces_ok = 0U;
+
+            const auto topup_target_crate = [&](std::uint64_t seed_base) {
+                while (true) {
+                    std::size_t valid = 0U;
+                    for (std::size_t idx = 0; idx < crate_slots; ++idx) {
+                        auto guard = read_vault[idx];
+                        ++metrics.operations;
+                        if (guard.valid()) {
+                            ++valid;
+                        }
+                    }
+
+                    if (valid == crate_slots) {
+                        return;
+                    }
+
+                    const std::size_t filler = crate_slots - valid;
+                    const int value = static_cast<int>((seed_base + filler) & 0x7FFFFFFFULL);
+                    const std::size_t idx = vault.emplace(value);
+                    ++metrics.operations;
+                    expect_true(metrics, idx < crate_slots, "topup target-crate must not move into new frontier");
+                }
+            };
+
+            for (std::size_t cycle = 0; cycle < cycles; ++cycle) {
+                topup_target_crate(0x41000000ULL + static_cast<std::uint64_t>(cycle) * 0x1000ULL);
+
+                for (std::size_t idx = 0; idx < last_slot; ++idx) {
+                    const bool erased = vault.erase(idx);
+                    ++metrics.operations;
+                    expect_true(metrics, erased, "race setup: erase of first 63 slots must succeed");
+                }
+
+                {
+                    auto guard = vault[last_slot];
+                    ++metrics.operations;
+                    expect_true(metrics, guard.valid(), "race setup: last slot must remain valid");
+                    *guard = static_cast<int>(0x51000000U | static_cast<std::uint32_t>(cycle & 0xFFFFU));
+                }
+
+                std::atomic<bool> start{false};
+                std::atomic<bool> erase_done{false};
+                std::vector<std::size_t> emplaced(swarm_threads, int_vault_t::invalid_index);
+                std::vector<std::string> errors(swarm_threads + 1U);
+
+                std::thread eraser([&]() {
+                    while (!start.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+
+                    const bool erased = vault.erase(last_slot);
+                    erase_done.store(erased, std::memory_order_release);
+                    if (!erased) {
+                        std::ostringstream out;
+                        out << "race eraser failed, cycle=" << cycle;
+                        errors[0] = out.str();
+                    }
+                });
+
+                std::vector<std::thread> swarm;
+                swarm.reserve(swarm_threads);
+                for (std::uint32_t worker_id = 0; worker_id < swarm_threads; ++worker_id) {
+                    swarm.emplace_back([&, worker_id]() {
+                        while (!start.load(std::memory_order_acquire)) {
+                            std::this_thread::yield();
+                        }
+
+                        const std::uint32_t token =
+                            0x73000000U |
+                            (static_cast<std::uint32_t>(cycle & 0x7FFFU) << 8U) |
+                            (worker_id & 0xFFU);
+                        const std::size_t idx = vault.emplace(static_cast<int>(token));
+                        if (idx == int_vault_t::invalid_index) {
+                            std::ostringstream out;
+                            out << "race emplace invalid_index, cycle=" << cycle
+                                << ", worker=" << worker_id;
+                            errors[worker_id + 1U] = out.str();
+                            return;
+                        }
+                        emplaced[worker_id] = idx;
+                    });
+                }
+
+                start.store(true, std::memory_order_release);
+
+                eraser.join();
+                for (std::thread& thread : swarm) {
+                    thread.join();
+                }
+
+                for (const std::string& err : errors) {
+                    ++metrics.checks;
+                    expect_true(metrics, err.empty(), err.empty() ? "ok" : err);
+                }
+
+                ++metrics.operations;
+                expect_true(metrics, erase_done.load(std::memory_order_acquire), "race last erase must complete successfully");
+                ++erases_ok;
+
+                std::vector<std::uint8_t> seen(crate_slots, 0U);
+                for (std::size_t idx : emplaced) {
+                    ++metrics.operations;
+                    expect_true(metrics, idx < crate_slots, "race emplace must not move to neighbor crate/new frontier");
+                    expect_true(metrics, seen[idx] == 0U, "race emplace must not return the same index to two threads");
+                    seen[idx] = 1U;
+                    ++emplaces_ok;
+                }
+
+                if ((cycle & 7U) == 0U || (cycle + 1U) == cycles) {
+                    for (std::size_t off = 0; off < crate_slots; ++off) {
+                        const std::size_t idx = crate_slots + off;
+                        auto guard = read_vault[idx];
+                        ++metrics.operations;
+                        expect_true(metrics, guard.valid(), "neighbor crate must remain valid during race");
+                        expect_equal(metrics, *guard, neighbor_baseline[off], "neighbor crate was corrupted during race");
+                    }
+                }
+            }
+
+            topup_target_crate(0x49000000ULL);
+            for (std::size_t idx = 0; idx < crate_slots; ++idx) {
+                auto guard = read_vault[idx];
+                ++metrics.operations;
+                expect_true(metrics, guard.valid(), "after race target-crate must be fully restored");
+            }
+
+            std::ostringstream note;
+            note << "cycles=" << cycles
+                 << ", swarm_threads=" << swarm_threads
+                 << ", erases_ok=" << erases_ok
+                 << ", emplaces_ok=" << emplaces_ok;
+            metrics.add_note(note.str());
+            metrics.add_note("Case intentionally checks the last-erase seal race against concurrent emplace swarm.");
+        });
+
+        runner.run_case("concurrency/int: protected-set consistency under erase/emplace storm", [&](case_metrics_t& metrics) {
+            int_vault_t vault;
+            const int_vault_t& read_vault = vault;
+
+            const std::size_t initial = profile_value<std::size_t>(
+                runner.config(),
+                4096U,
+                32768U,
+                8U,
+                1024U);
+
+            std::vector<std::uint8_t> protected_mask(initial, 0U);
+            std::vector<int> protected_values(initial, 0);
+            std::vector<std::size_t> protected_indices;
+            std::vector<std::size_t> mutable_indices;
+            protected_indices.reserve(initial / 8U + 8U);
+            mutable_indices.reserve(initial);
+
+            for (std::size_t idx = 0; idx < initial; ++idx) {
+                const bool is_protected = (idx % 11U) == 0U;
+                protected_mask[idx] = is_protected ? 1U : 0U;
+
+                const int value = is_protected
+                                      ? static_cast<int>(0x5A000000U | static_cast<std::uint32_t>(idx & 0x00FFFFFFU))
+                                      : static_cast<int>(0x2B000000U | static_cast<std::uint32_t>(idx & 0x00FFFFFFU));
+                const std::size_t inserted = vault.push_back(value);
+                ++metrics.operations;
+                expect_equal(metrics, inserted, idx, "protected prefill must remain sequential");
+
+                if (is_protected) {
+                    protected_values[idx] = value;
+                    protected_indices.push_back(idx);
+                } else {
+                    mutable_indices.push_back(idx);
+                }
+            }
+
+            expect_true(metrics, !protected_indices.empty(), "protected index set must exist");
+            expect_true(metrics, !mutable_indices.empty(), "mutable index set must exist");
+
+            const std::uint32_t workers_total = std::max<std::uint32_t>(3U, runner.limits().worker_threads);
+            const std::uint32_t verifier_threads = std::min<std::uint32_t>(2U, workers_total - 1U);
+            const std::uint32_t mutator_threads = workers_total - verifier_threads;
+
+            const std::size_t mutator_iters = profile_value<std::size_t>(
+                runner.config(),
+                7000U,
+                36000U,
+                8U,
+                1200U);
+            const std::size_t verifier_iters = profile_value<std::size_t>(
+                runner.config(),
+                5000U,
+                20000U,
+                8U,
+                800U);
+
+            std::vector<std::string> errors(workers_total);
+            std::atomic<std::uint64_t> read_ok{0U};
+            std::atomic<std::uint64_t> write_ok{0U};
+            std::atomic<std::uint64_t> erase_ok{0U};
+            std::atomic<std::uint64_t> emplace_ok{0U};
+            std::atomic<std::uint64_t> protected_checks{0U};
+
+            run_workers(workers_total, [&](std::uint32_t worker_id) {
+                std::mt19937_64 rng(0x91E10DA5C79E7B1DULL + static_cast<std::uint64_t>(worker_id) * 43ULL);
+
+                if (worker_id < mutator_threads) {
+                    for (std::size_t iter = 0; iter < mutator_iters; ++iter) {
+                        const std::uint32_t op = static_cast<std::uint32_t>(rng() % 100U);
+                        const std::size_t pick = mutable_indices[rng() % mutable_indices.size()];
+
+                        if (op < 36U) {
+                            if (vault.erase(pick)) {
+                                erase_ok.fetch_add(1U, std::memory_order_relaxed);
+                            }
+                            continue;
+                        }
+
+                        if (op < 72U) {
+                            const std::uint32_t token = static_cast<std::uint32_t>(
+                                (0x33000000ULL ^ (static_cast<std::uint64_t>(worker_id) << 12U) ^ iter) & 0x7FFFFFFFULL);
+                            const std::size_t idx = vault.emplace(static_cast<int>(token));
+                            if (idx == int_vault_t::invalid_index) {
+                                std::ostringstream out;
+                                out << "protected-storm emplace invalid_index, worker=" << worker_id
+                                    << ", iter=" << iter;
+                                errors[worker_id] = out.str();
+                                return;
+                            }
+                            if (idx < protected_mask.size() && protected_mask[idx] != 0U) {
+                                std::ostringstream out;
+                                out << "protected index overwritten by emplace, worker=" << worker_id
+                                    << ", idx=" << idx;
+                                errors[worker_id] = out.str();
+                                return;
+                            }
+                            emplace_ok.fetch_add(1U, std::memory_order_relaxed);
+                            continue;
+                        }
+
+                        if (op < 90U) {
+                            auto guard = vault[pick];
+                            if (guard.valid()) {
+                                *guard ^= static_cast<int>((worker_id + 1U) << 9U);
+                                write_ok.fetch_add(1U, std::memory_order_relaxed);
+                            }
+                            continue;
+                        }
+
+                        auto guard = read_vault[pick];
+                        if (guard.valid()) {
+                            volatile int value = *guard;
+                            (void)value;
+                            read_ok.fetch_add(1U, std::memory_order_relaxed);
+                        }
+                    }
+                    return;
+                }
+
+                for (std::size_t iter = 0; iter < verifier_iters; ++iter) {
+                    for (std::size_t probe = 0; probe < 16U; ++probe) {
+                        const std::size_t pos = rng() % protected_indices.size();
+                        const std::size_t idx = protected_indices[pos];
+
+                        auto guard = read_vault[idx];
+                        if (!guard.valid()) {
+                            std::ostringstream out;
+                            out << "protected verifier invalid guard, worker=" << worker_id
+                                << ", idx=" << idx;
+                            errors[worker_id] = out.str();
+                            return;
+                        }
+
+                        if (*guard != protected_values[idx]) {
+                            std::ostringstream out;
+                            out << "protected verifier value mismatch, worker=" << worker_id
+                                << ", idx=" << idx;
+                            errors[worker_id] = out.str();
+                            return;
+                        }
+                        protected_checks.fetch_add(1U, std::memory_order_relaxed);
+                    }
+                }
+            });
+
+            for (const std::string& err : errors) {
+                ++metrics.checks;
+                expect_true(metrics, err.empty(), err.empty() ? "ok" : err);
+            }
+
+            for (std::size_t idx : protected_indices) {
+                auto guard = read_vault[idx];
+                ++metrics.operations;
+                expect_true(metrics, guard.valid(), "protected final check: guard must be valid");
+                expect_equal(metrics, *guard, protected_values[idx], "protected final check: value changed unexpectedly");
+            }
+
+            const std::uint64_t reads = read_ok.load(std::memory_order_relaxed);
+            const std::uint64_t writes = write_ok.load(std::memory_order_relaxed);
+            const std::uint64_t erases = erase_ok.load(std::memory_order_relaxed);
+            const std::uint64_t emplaces = emplace_ok.load(std::memory_order_relaxed);
+            const std::uint64_t checks = protected_checks.load(std::memory_order_relaxed);
+
+            metrics.operations +=
+                static_cast<std::uint64_t>(mutator_threads) * mutator_iters +
+                static_cast<std::uint64_t>(verifier_threads) * verifier_iters * 16ULL;
+
+            expect_true(metrics, erases > 0U, "protected storm performed no erase operations");
+            expect_true(metrics, emplaces > 0U, "protected storm performed no emplace operations");
+            expect_true(metrics, checks > 0U, "protected storm performed no protected-set checks");
+
+            std::ostringstream note;
+            note << "workers=" << workers_total
+                 << ", mutators=" << mutator_threads
+                 << ", verifiers=" << verifier_threads
+                 << ", initial=" << initial
+                 << ", protected=" << protected_indices.size()
+                 << ", mutable=" << mutable_indices.size()
+                 << ", read_ok=" << reads
+                 << ", write_ok=" << writes
+                 << ", erase_ok=" << erases
+                 << ", emplace_ok=" << emplaces
+                 << ", protected_checks=" << checks;
+            metrics.add_note(note.str());
+        });
+
+        runner.run_case("concurrency/int: chaos permutations rw/erase/emplace", [&](case_metrics_t& metrics) {
             int_vault_t vault;
             const int_vault_t& read_vault = vault;
 
@@ -1219,7 +1575,7 @@ namespace thort::tests {
             for (std::size_t idx = 0; idx < initial; ++idx) {
                 const std::size_t inserted = vault.push_back(static_cast<int>(idx + 11U));
                 ++metrics.operations;
-                expect_equal(metrics, inserted, idx, "хаос prefill push_back должен быть последовательным");
+                expect_equal(metrics, inserted, idx, "chaos prefill push_back must be sequential");
             }
 
             std::atomic<std::size_t> frontier{initial};
@@ -1313,7 +1669,7 @@ namespace thort::tests {
                             const std::size_t idx = vault.emplace(static_cast<int>((rng() ^ 0x5A5A5A5AULL) & 0x7FFFFFFFU));
                             if (idx == int_vault_t::invalid_index) {
                                 std::ostringstream out;
-                                out << "хаос emplace invalid_index, worker=" << worker_id
+                                out << "chaos emplace invalid_index, worker=" << worker_id
                                     << ", round=" << round;
                                 errors[worker_id] = out.str();
                                 return;
@@ -1327,7 +1683,7 @@ namespace thort::tests {
                         const std::size_t idx = vault.push_back(static_cast<int>((rng() ^ 0x13579BDFULL) & 0x7FFFFFFFU));
                         if (idx == int_vault_t::invalid_index) {
                             std::ostringstream out;
-                            out << "хаос push_back invalid_index, worker=" << worker_id
+                            out << "chaos push_back invalid_index, worker=" << worker_id
                                 << ", round=" << round;
                             errors[worker_id] = out.str();
                             return;
@@ -1349,7 +1705,7 @@ namespace thort::tests {
             std::uint64_t total_done = 0U;
             for (std::uint64_t done : done_per_worker) {
                 ++metrics.checks;
-                expect_true(metrics, done > 0U, "хаос worker не выполнил операций");
+                expect_true(metrics, done > 0U, "chaos worker performed no operations");
                 total_done += done;
             }
             metrics.operations += total_done;
@@ -1359,9 +1715,9 @@ namespace thort::tests {
             const std::uint64_t emplaced_total = emplace_success.load(std::memory_order_relaxed);
             const std::uint64_t pushed_total = push_success.load(std::memory_order_relaxed);
 
-            expect_true(metrics, empty_after_erase > 0U, "хаос сценарий не зафиксировал ни одного read-delete-read(empty)");
-            expect_true(metrics, emplaced_total > 0U, "хаос сценарий не выполнил emplace");
-            expect_true(metrics, pushed_total > 0U, "хаос сценарий не выполнил push_back");
+            expect_true(metrics, empty_after_erase > 0U, "chaos scenario recorded no read-delete-read(empty)");
+            expect_true(metrics, emplaced_total > 0U, "chaos scenario performed no emplace");
+            expect_true(metrics, pushed_total > 0U, "chaos scenario performed no push_back");
 
             const std::size_t frontier_final = frontier.load(std::memory_order_relaxed);
             const std::size_t sample_step = std::max<std::size_t>(1U, frontier_final / 20000U);
@@ -1373,7 +1729,7 @@ namespace thort::tests {
                     ++valid_samples;
                 }
             }
-            expect_true(metrics, valid_samples > 0U, "хаос сценарий оставил контейнер без валидных слотов в выборке");
+            expect_true(metrics, valid_samples > 0U, "chaos scenario left no valid slots in sample");
 
             std::ostringstream note;
             note << "workers=" << workers
@@ -1388,7 +1744,7 @@ namespace thort::tests {
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int: хаос-матрица all-ops (threads x volume x sequence)", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int: chaos matrix all-ops (threads x volume x sequence)", [&](case_metrics_t& metrics) {
             struct profile_t final {
                 const char* name;
                 std::uint32_t workers;
@@ -1591,12 +1947,12 @@ namespace thort::tests {
 
                 metrics.operations += reads + writes + erases + emplaces + pushes;
 
-                expect_true(metrics, reads > 0U, "matrix chaos не выполнил чтения");
-                expect_true(metrics, writes > 0U, "matrix chaos не выполнил записи");
-                expect_true(metrics, erases > 0U, "matrix chaos не выполнил erase");
-                expect_true(metrics, emplaces > 0U, "matrix chaos не выполнил emplace");
-                expect_true(metrics, pushes > 0U, "matrix chaos не выполнил push_back");
-                expect_true(metrics, empty_after_erase > 0U, "matrix chaos не зафиксировал read-delete-read(empty)");
+                expect_true(metrics, reads > 0U, "matrix chaos performed no reads");
+                expect_true(metrics, writes > 0U, "matrix chaos performed no writes");
+                expect_true(metrics, erases > 0U, "matrix chaos performed no erase");
+                expect_true(metrics, emplaces > 0U, "matrix chaos performed no emplace");
+                expect_true(metrics, pushes > 0U, "matrix chaos performed no push_back");
+                expect_true(metrics, empty_after_erase > 0U, "matrix chaos recorded no read-delete-read(empty)");
 
                 const std::size_t frontier_final = frontier.load(std::memory_order_relaxed);
                 const std::size_t sample_step = std::max<std::size_t>(1U, frontier_final / 12000U);
@@ -1608,7 +1964,7 @@ namespace thort::tests {
                         ++valid_samples;
                     }
                 }
-                expect_true(metrics, valid_samples > 0U, "matrix chaos: нет валидных слотов в финальной выборке");
+                expect_true(metrics, valid_samples > 0U, "matrix chaos: no valid slots in final sample");
 
                 std::ostringstream note;
                 note << "profile=" << profile.name
@@ -1814,12 +2170,12 @@ namespace thort::tests {
 
                 metrics.operations += reads + writes + erases + emplaces + pushes;
 
-                expect_true(metrics, reads > 0U, "complex chaos не выполнил чтения");
-                expect_true(metrics, writes > 0U, "complex chaos не выполнил записи");
-                expect_true(metrics, erases > 0U, "complex chaos не выполнил erase");
-                expect_true(metrics, emplaces > 0U, "complex chaos не выполнил emplace");
-                expect_true(metrics, pushes > 0U, "complex chaos не выполнил push_back");
-                expect_true(metrics, empty_after_erase > 0U, "complex chaos не зафиксировал read-delete-read(empty)");
+                expect_true(metrics, reads > 0U, "complex chaos performed no reads");
+                expect_true(metrics, writes > 0U, "complex chaos performed no writes");
+                expect_true(metrics, erases > 0U, "complex chaos performed no erase");
+                expect_true(metrics, emplaces > 0U, "complex chaos performed no emplace");
+                expect_true(metrics, pushes > 0U, "complex chaos performed no push_back");
+                expect_true(metrics, empty_after_erase > 0U, "complex chaos recorded no read-delete-read(empty)");
 
                 const std::size_t frontier_final = frontier.load(std::memory_order_relaxed);
                 const std::size_t sample_step = std::max<std::size_t>(1U, frontier_final / 5000U);
@@ -1828,11 +2184,11 @@ namespace thort::tests {
                     auto guard = read_vault[to_physical(idx)];
                     ++metrics.operations;
                     if (guard.valid()) {
-                        expect_true(metrics, guard->checksum() != 0U, "complex checksum не должен быть нулевым в выборке");
+                        expect_true(metrics, guard->checksum() != 0U, "complex checksum must be non-zero in sample");
                         ++valid_samples;
                     }
                 }
-                expect_true(metrics, valid_samples > 0U, "complex chaos: нет валидных слотов в финальной выборке");
+                expect_true(metrics, valid_samples > 0U, "complex chaos: no valid slots in final sample");
 
                 std::ostringstream note;
                 note << "profile=" << profile.name
@@ -1878,11 +2234,11 @@ namespace thort::tests {
             for (std::size_t idx = 0; idx < initial; ++idx) {
                 const std::size_t idx8 = vault8.push_back(make_aligned_blob_8kb(idx + 1U));
                 ++metrics.operations;
-                expect_equal(metrics, idx8, idx, "aligned 8kb prefill должен быть последовательным");
+                expect_equal(metrics, idx8, idx, "aligned 8kb prefill must be sequential");
 
                 const std::size_t idxm = vault_max.push_back(make_aligned_blob_max(idx + 111U));
                 ++metrics.operations;
-                expect_equal(metrics, idxm, idx, "aligned max prefill должен быть последовательным");
+                expect_equal(metrics, idxm, idx, "aligned max prefill must be sequential");
             }
 
             std::atomic<std::size_t> frontier8{initial};
@@ -2028,11 +2384,11 @@ namespace thort::tests {
             const std::uint64_t pushes = push_ops.load(std::memory_order_relaxed);
             metrics.operations += reads + writes + erases + emplaces + pushes;
 
-            expect_true(metrics, reads > 0U, "aligned chaos не выполнил чтения");
-            expect_true(metrics, writes > 0U, "aligned chaos не выполнил записи");
-            expect_true(metrics, erases > 0U, "aligned chaos не выполнил erase");
-            expect_true(metrics, emplaces > 0U, "aligned chaos не выполнил emplace");
-            expect_true(metrics, pushes > 0U, "aligned chaos не выполнил push_back");
+            expect_true(metrics, reads > 0U, "aligned chaos performed no reads");
+            expect_true(metrics, writes > 0U, "aligned chaos performed no writes");
+            expect_true(metrics, erases > 0U, "aligned chaos performed no erase");
+            expect_true(metrics, emplaces > 0U, "aligned chaos performed no emplace");
+            expect_true(metrics, pushes > 0U, "aligned chaos performed no push_back");
 
             const std::size_t frontier8_final = frontier8.load(std::memory_order_relaxed);
             const std::size_t frontier_max_final = frontier_max.load(std::memory_order_relaxed);
@@ -2059,8 +2415,8 @@ namespace thort::tests {
                 }
             }
 
-            expect_true(metrics, valid8 > 0U, "aligned 8kb: нет валидных слотов в финальной выборке");
-            expect_true(metrics, valid_max > 0U, "aligned max: нет валидных слотов в финальной выборке");
+            expect_true(metrics, valid8 > 0U, "aligned 8kb: no valid slots in final sample");
+            expect_true(metrics, valid_max > 0U, "aligned max: no valid slots in final sample");
 
             std::ostringstream note;
             note << "align8=" << alignof(aligned_blob_8kb_t)
@@ -2078,7 +2434,7 @@ namespace thort::tests {
             metrics.add_note(note.str());
         });
 
-        runner.run_case("concurrency/int heavy: глубина дерева + большой объем", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/int heavy: tree depth + high volume", [&](case_metrics_t& metrics) {
             int_vault_t vault;
             const int_vault_t& read_vault = vault;
             const bool heavy_profile = runner.config().run_heavy;
@@ -2105,7 +2461,7 @@ namespace thort::tests {
 
             if (target_u64 < depth_boundary) {
                 std::ostringstream why;
-                why << "недостаточно памяти для depth4 boundary: target=" << target_u64;
+                why << "insufficient memory for depth4 boundary: target=" << target_u64;
                 skip(why.str());
             }
 
@@ -2154,7 +2510,7 @@ namespace thort::tests {
                 }
                 auto guard = read_vault[probe];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "probe на границе глубины дерева должен быть валиден");
+                expect_true(metrics, guard.valid(), "depth-boundary probe must be valid");
             }
 
             std::atomic<std::size_t> frontier{target};
@@ -2226,15 +2582,15 @@ namespace thort::tests {
             metrics.operations += static_cast<std::uint64_t>(workers) * stress_iters;
 
             const std::size_t frontier_final = frontier.load(std::memory_order_relaxed);
-            expect_true(metrics, frontier_final >= static_cast<std::size_t>(depth_boundary), "после stress frontier неожиданно ниже depth boundary");
+            expect_true(metrics, frontier_final >= static_cast<std::size_t>(depth_boundary), "after stress frontier is unexpectedly below depth boundary");
 
             auto depth4_guard = read_vault[static_cast<std::size_t>(depth_boundary - 1ULL)];
             ++metrics.operations;
-            expect_true(metrics, depth4_guard.valid(), "проверка у границы depth перед порогом невалидна");
+            expect_true(metrics, depth4_guard.valid(), "pre-threshold depth-boundary check is invalid");
 
             auto depth4_guard_next = read_vault[static_cast<std::size_t>(depth_boundary)];
             ++metrics.operations;
-            expect_true(metrics, depth4_guard_next.valid(), "проверка после depth boundary невалидна");
+            expect_true(metrics, depth4_guard_next.valid(), "post-depth-boundary check is invalid");
 
             std::ostringstream note;
             note << "fill_target=" << target
@@ -2243,10 +2599,10 @@ namespace thort::tests {
                  << ", workers=" << workers
                  << ", frontier_final=" << frontier_final;
             metrics.add_note(note.str());
-            metrics.add_note(heavy_profile ? "Режим heavy: полный профиль." : "Режим light: пониженный профиль без skip.");
+            metrics.add_note(heavy_profile ? "Heavy mode: full profile." : "Light mode: reduced profile without skip.");
         });
 
-        runner.run_case("concurrency/blob32k heavy: память + cpu давление", [&](case_metrics_t& metrics) {
+        runner.run_case("concurrency/blob32k heavy: memory + cpu pressure", [&](case_metrics_t& metrics) {
             thort::vault<blob_32kb_t> vault;
             const thort::vault<blob_32kb_t>& read_vault = vault;
             const bool heavy_profile = runner.config().run_heavy;
@@ -2270,7 +2626,7 @@ namespace thort::tests {
                                               ? (tsan_build_enabled() ? 512U : 8192U)
                                               : (tsan_build_enabled() ? 256U : 1024U);
             if (total_items < min_items) {
-                skip("недостаточно памяти для blob32k heavy сценария");
+                skip("insufficient memory for blob32k heavy scenario");
             }
 
             std::vector<std::string> fill_errors(workers);
@@ -2305,14 +2661,14 @@ namespace thort::tests {
                 all_indices.insert(all_indices.end(), per_worker.begin(), per_worker.end());
             }
 
-            expect_equal(metrics, all_indices.size(), total_items, "blob fill собрал неполный набор индексов");
+            expect_equal(metrics, all_indices.size(), total_items, "blob fill produced an incomplete index set");
 
             {
                 std::vector<std::size_t> sorted = all_indices;
                 std::sort(sorted.begin(), sorted.end());
                 for (std::size_t idx = 1; idx < sorted.size(); ++idx) {
                     ++metrics.checks;
-                    expect_true(metrics, sorted[idx] != sorted[idx - 1], "blob fill обнаружил дублирующийся индекс");
+                    expect_true(metrics, sorted[idx] != sorted[idx - 1], "blob fill detected duplicate index");
                 }
             }
 
@@ -2321,8 +2677,8 @@ namespace thort::tests {
             for (std::size_t pos = 0; pos < all_indices.size(); pos += sample_step) {
                 auto guard = read_vault[all_indices[pos]];
                 ++metrics.operations;
-                expect_true(metrics, guard.valid(), "blob sample guard невалиден после заполнения");
-                expect_true(metrics, guard->checksum() != 0U, "blob checksum не должен быть нулевым");
+                expect_true(metrics, guard.valid(), "blob sample guard invalid after fill");
+                expect_true(metrics, guard->checksum() != 0U, "blob checksum must be non-zero");
                 ++samples;
             }
 
@@ -2351,13 +2707,13 @@ namespace thort::tests {
             }
 
             metrics.operations += static_cast<std::uint64_t>(workers) * write_iters;
-            expect_true(metrics, writes_ok.load(std::memory_order_relaxed) > 0U, "blob write pressure не выполнил ни одной записи");
+            expect_true(metrics, writes_ok.load(std::memory_order_relaxed) > 0U, "blob write pressure performed no writes");
 
             for (std::size_t pos = sample_step; pos < all_indices.size(); pos += sample_step) {
                 auto guard = read_vault[all_indices[pos]];
                 ++metrics.operations;
                 if (guard.valid()) {
-                    expect_true(metrics, guard->checksum() != 0U, "blob sample checksum стал нулем после write pressure");
+                    expect_true(metrics, guard->checksum() != 0U, "blob sample checksum became zero after write pressure");
                 }
             }
 
@@ -2368,7 +2724,7 @@ namespace thort::tests {
                  << ", write_iters/worker=" << write_iters
                  << ", successful_writes=" << writes_ok.load(std::memory_order_relaxed);
             metrics.add_note(note.str());
-            metrics.add_note(heavy_profile ? "Режим heavy: полный профиль." : "Режим light: пониженный профиль без skip.");
+            metrics.add_note(heavy_profile ? "Heavy mode: full profile." : "Light mode: reduced profile without skip.");
         });
     }
 
